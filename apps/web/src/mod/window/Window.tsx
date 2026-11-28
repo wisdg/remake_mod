@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useAtom, type WritableAtom } from 'jotai'
+import { atom, useAtom, useSetAtom, useAtomValue, type WritableAtom } from 'jotai'
 import { atomWithStorage } from 'jotai/utils'
 import './Window.css'
 
@@ -23,6 +23,11 @@ export function windowAtom(id: string, init: () => Geometry): GeoAtom {
     }
     return a
 }
+
+/** 当前最小化的窗口（按最小化先后排列：标题条依次向右排开，互不遮挡） */
+const minimizedAtom = atom<string[]>([])
+const MinBarWidth = 14
+const MinBarGap = 0.5
 
 const MinW = 280
 const MinH = 160
@@ -66,6 +71,14 @@ export interface WindowProps {
 export function Window({ id, title, defaults, onClose, onModeChange, children }: WindowProps) {
     const [saved, save] = useAtom(windowAtom(id, defaults))
     const vp = useViewport()
+    const setMinimized = useSetAtom(minimizedAtom)
+    const slot = useAtomValue(minimizedAtom).indexOf(id)
+    const minimized = saved.mode === 'min'
+    useEffect(() => {
+        if (!minimized) return
+        setMinimized(ids => (ids.includes(id) ? ids : [...ids, id]))
+        return () => setMinimized(ids => ids.filter(x => x !== id))
+    }, [minimized, id, setMinimized])
     // 拖动/缩放期间用本地状态，松手再持久化
     const [live, setLive] = useState<Geometry | null>(null)
     const g = fit(live ?? saved, vp)
@@ -111,7 +124,11 @@ export function Window({ id, title, defaults, onClose, onModeChange, children }:
     const handlers = { onPointerMove: move, onPointerUp: end, onPointerCancel: end }
 
     const style: React.CSSProperties =
-        g.mode === 'max' ? { inset: 0 } : g.mode === 'min' ? {} : { left: g.x, top: g.y, width: g.w, height: g.h }
+        g.mode === 'max'
+            ? { inset: 0 }
+            : g.mode === 'min'
+              ? { left: `${1 + Math.max(slot, 0) * (MinBarWidth + MinBarGap)}rem` }
+              : { left: g.x, top: g.y, width: g.w, height: g.h }
 
     return (
         <section className={`mod-window ${g.mode}`} style={style} aria-label={typeof title === 'string' ? title : undefined}>

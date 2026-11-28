@@ -1,3 +1,4 @@
+import { atom } from 'jotai'
 import { atomWithStorage } from 'jotai/utils'
 
 /** 悬浮按钮已解锁（左上角三次右滑） */
@@ -27,3 +28,13 @@ export const prophecyWindowAtom = atomWithStorage('remake-mod:prophecy-window', 
 export const oddsExpandedAtom = atomWithStorage('remake-mod:odds-expanded', false, undefined, {
     getOnInit: true,
 })
+/** 命运之树：同时列出概率为 0 的事件（开启控制台后可强行指定） */
+export const showImpossibleAtom = atomWithStorage('remake-mod:show-impossible', false, undefined, {
+    getOnInit: true,
+})
+/** 控制台函数：名称 → 脚本 */
+export const functionsAtom = atomWithStorage<Record<string, string>>('remake-mod:functions', {}, undefined, {
+    getOnInit: true,
+})
+/** 打开着的函数编辑器窗口（函数名） */
+export const editorsAtom = atom<string[]>([])

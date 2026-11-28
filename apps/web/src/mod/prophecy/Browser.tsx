@@ -1,12 +1,13 @@
 import { useMemo } from 'react'
 import { atom, useAtom } from 'jotai'
 import { useProfile, useFateHistory, FateBudget } from '@remake/hooks'
-import { foresee, condition, next } from '@remake/core'
+import { foresee, condition, next, nextEventPoint, pointKey, Force } from '@remake/core'
 import type { Branch, Choice, Foresight, GameState, NextResult, PickResult, ProfileState } from '@remake/core'
-import { talents, events, achievements } from '@remake/data'
+import { talents, events, achievements, ages } from '@remake/data'
 import { properties } from '@remake/data/etc/display'
 import { useDestine, percent } from '.'
 import Crumbs, { type Segment } from './Crumbs'
+import { showImpossibleAtom } from '../state'
 
 /**
  * 命运浏览器：一次只看一层分支，逐层进入，顶部面包屑记录所走的路径。
@@ -31,11 +32,11 @@ function buildTrie(f: Foresight<unknown>): Trie {
             const k = segment(c)
             let child = node.children.get(k)
             if (!child) {
-                const natural = c.alternatives.find(([v]) => v === c.value)?.[1] ?? c.p
+                const natural = c.alternatives.find(([v]) => v === c.value)?.[1] ?? (c.forced === 'force' ? 0 : c.p)
                 child = { choice: c, p: 0, natural, children: new Map() }
                 node.children.set(k, child)
                 // 被指定的点：保留未走的自然分支以示概率
-                if (c.forced === 'yes')
+                if (pinned(c))
                     for (const [v, ap] of c.alternatives) {
                         if (v === c.value) continue
                         const gc: Choice = { ...c, value: v, p: ap, forced: 'no' }
@@ -50,6 +51,8 @@ function buildTrie(f: Foresight<unknown>): Trie {
     return root
 }
 
+/** 该选择是被指定的（普通指定或强行指定） */
+const pinned = (c: Choice) => c.forced === 'yes' || c.forced === 'force'
 const segment = (c: { key: string; value: unknown }) => `${c.key}=${String(c.value)}`
 const childId = (parent: string, c: Choice) => (parent ? `${parent}/${segment(c)}` : segment(c))
 const within = (id: string, root: string) => (root ? id.startsWith(root + '/') : id !== '')
@@ -68,16 +71,47 @@ interface Node {
     from?: GameState
     exact: boolean
 }
+/** 本年概率为 0、不会被抽到的事件 */
+interface Hidden {
+    id: number
+    level: number
+    weight: number
+    why: string
+}
 interface Level {
     title: string
     nodes: Node[]
     exact: boolean
+    /** 事件层：概率为 0 的事件（开关打开时显示） */
+    hidden?: { key: string; list: Hidden[] }
+    /** 没有任何可选分支时，走到这里游戏逻辑抛出的错误 */
+    error?: unknown
+    /** 本层所在年份开始时的状态 */
+    from?: GameState
+}
+
+/** 某年事件表里、却不会被抽到的事件：别的层在抽，或条件不满足 */
+function hiddenEvents(from: GameState, shown: Set<unknown>) {
+    const point = nextEventPoint(from)
+    const levels = ages.get(point.age)?.event ?? []
+    const active = levels.findIndex(l => l.some(([e]) => shown.has(e)))
+    const seen = new Set<number>()
+    const list: Hidden[] = []
+    levels.forEach((l, i) =>
+        l.forEach(([id, weight]) => {
+            if (shown.has(id) || seen.has(id)) return
+            seen.add(id)
+            const why = active < 0 ? '本年没有可抽取的事件' : i === active ? '条件不满足' : `本年由第 ${active + 1} 层抽取`
+            list.push({ id, level: i + 1, weight, why })
+        }),
+    )
+    return { key: pointKey(point), list }
 }
 
 function level(parentId: string, trie: Trie, parentAbs: number, kind: Kind, exact: boolean, from?: GameState): Level {
     const nodes = [...trie.children.values()]
         .map(t => {
-            const forced = t.choice!.forced === 'yes'
+            const forced = pinned(t.choice!)
             const actual = trie.p > 0 ? t.p / trie.p : 0
             return {
                 id: childId(parentId, t.choice!),
@@ -92,11 +126,15 @@ function level(parentId: string, trie: Trie, parentAbs: number, kind: Kind, exac
         })
         .sort((a, b) => b.abs - a.abs || b.cond - a.cond)
     const first = nodes[0]?.choice.point
+    const hidden =
+        kind === 'year' && from && from.life > 0 && (first ? first.kind === 'event' : true)
+            ? hiddenEvents(from, new Set(nodes.map(n => n.choice.value)))
+            : undefined
     const title =
         kind === 'pick'
             ? '开启天赋盲盒'
             : `${(from?.props.current.age ?? -1) + 1} 岁 · ${first?.kind === 'property' ? '随机属性' : '事件'}`
-    return { title, nodes, exact }
+    return { title, nodes, exact, hidden, from, error: nodes.length ? undefined : trie.branch?.error }
 }
 
 const alive = (n: Node) => {
@@ -180,11 +218,10 @@ export const errorText = (e: unknown) =>
     `⚠ 走到此分支游戏会报错：${(e as Error)?.message ?? e}（事件表未覆盖此状态，参见 packages/data/BUGS.md）`
 
 const Props = ['charm', 'intelligence', 'strength', 'money', 'spirit'] as const
-function detail(n: Node, picked?: Set<number>) {
-    const b = n.trie.branch
-    if (!b || n.trie.ghost) return null
+function detail(b: Branch<unknown> | undefined, kind: Kind, from: GameState | undefined, picked?: Set<number>) {
+    if (!b) return null
     if (b.error) return <span className="warn">{errorText(b.error)}</span>
-    if (n.kind === 'pick') {
+    if (kind === 'pick') {
         const r = b.result as PickResult
         return (
             <>
@@ -198,7 +235,7 @@ function detail(n: Node, picked?: Set<number>) {
         )
     }
     const r = b.result as NextResult
-    const from = n.from!
+    from = from!
     const now = r.state.props.current
     const delta = Props.map(k => [k, now[k] - from.props.current[k]] as const).filter(([, d]) => d !== 0)
     return (
@@ -249,6 +286,26 @@ function yearAhead(state: GameState, profile: ProfileState, destiny: ReadonlyMap
     if (!f) byProfile.set(profile, (f = condition(foresee(fate => next(state, profile, fate), { overrides: destiny, ...FateBudget.year }))))
     return f
 }
+/**
+ * 概率为 0 的事件若被强行指定会怎样：把它写进该年的事件点，推演这一年，取概率最大的分支。
+ * 以 状态 / 指定 / 存档 对象为键缓存，按事件 id 惰性计算。
+ */
+const forcedYears = new WeakMap<GameState, WeakMap<ReadonlyMap<string, unknown>, WeakMap<ProfileState, Map<number, Branch<unknown>>>>>()
+function ifForced(from: GameState, profile: ProfileState, destiny: ReadonlyMap<string, unknown>, key: string, id: number) {
+    let byDestiny = forcedYears.get(from)
+    if (!byDestiny) forcedYears.set(from, (byDestiny = new WeakMap()))
+    let byProfile = byDestiny.get(destiny)
+    if (!byProfile) byDestiny.set(destiny, (byProfile = new WeakMap()))
+    let byId = byProfile.get(profile)
+    if (!byId) byProfile.set(profile, (byId = new Map()))
+    let b = byId.get(id)
+    if (!b) {
+        const f = condition(foresee(fate => next(from, profile, fate), { overrides: new Map(destiny).set(key, new Force(id)), ...FateBudget.year }))
+        b = f.branches.reduce((best, x) => (x.p > best.p ? x : best), f.branches[0]!)
+        byId.set(id, b)
+    }
+    return b
+}
 const tries = new WeakMap<Foresight<unknown>, Trie>()
 function trieOf(f: Foresight<unknown>) {
     let t = tries.get(f)
@@ -274,6 +331,7 @@ export function Browser({ kind, foresight, from, now, picked }: BrowserProps) {
     const [profile] = useProfile()
     const { cheat, destiny, one, path } = useDestine()
     const [focus, setFocus] = useAtom(focusAtom)
+    const [showImpossible] = useAtom(showImpossibleAtom)
     const rootId = useMemo(() => history.map(segment).join('/'), [history])
     const rootTrie = trieOf(foresight)
 
@@ -299,11 +357,14 @@ export function Browser({ kind, foresight, from, now, picked }: BrowserProps) {
     const go = (ids: string[]) => setFocus(ids)
     const segments = segmentsOf(crumbs)
     const enter = (n: Node) => canEnter(n) && go([...crumbs.map(c => c.id), n.id])
-    const destineTo = (n: Node) => path([...crumbs.map(c => c.choice), n.choice])
+    // 路径中本就是强行指定的选择保持强行指定
+    const asPin = (c: Choice) => ({ key: c.key, value: c.value, force: c.forced === 'force' })
+    const destineTo = (n: Node) => path([...crumbs.map(c => asPin(c.choice)), asPin(n.choice)])
+    const forceTo = (id: number, key: string) => path([...crumbs.map(c => asPin(c.choice)), { key, value: id, force: true }])
+    const hidden = showImpossible ? current.hidden?.list : undefined
 
-    if (current.nodes.length === 0) {
-        const b = foresight.branches[0]
-        return <div className="tree-empty">{b?.error ? errorText(b.error) : '没有随机分支：结果已确定'}</div>
+    if (current.nodes.length === 0 && !current.hidden) {
+        return <div className="tree-empty">{current.error ? errorText(current.error) : '没有随机分支：结果已确定'}</div>
     }
     const last = crumbs.at(-1)
     return (
@@ -317,7 +378,7 @@ export function Browser({ kind, foresight, from, now, picked }: BrowserProps) {
             </div>
             <ul className="branches">
                 {current.nodes.map(n => {
-                    const forced = n.choice.forced === 'yes' && !n.trie.ghost
+                    const forced = pinned(n.choice) && !n.trie.ghost
                     const enterable = canEnter(n)
                     const err = !!n.trie.branch?.error
                     return (
@@ -332,9 +393,9 @@ export function Browser({ kind, foresight, from, now, picked }: BrowserProps) {
                             <div className="main">
                                 <div className="label">{choiceText(n.choice)}</div>
                                 <div className="detail">
-                                    {forced && <span className="tag">✓ 已指定</span>}
+                                    {forced && <span className="tag">{n.choice.forced === 'force' ? '✓ 已强行指定' : '✓ 已指定'}</span>}
                                     {n.choice.forced === 'unreachable' && <span className="tag warn">指定不可达</span>}
-                                    {detail(n, picked)}
+                                    {!n.trie.ghost && detail(n.trie.branch, n.kind, n.from, picked)}
                                 </div>
                             </div>
                             <div className="side">
@@ -356,6 +417,32 @@ export function Browser({ kind, foresight, from, now, picked }: BrowserProps) {
                         </li>
                     )
                 })}
+                {current.nodes.length === 0 && current.error !== undefined && <li className="tree-empty">{errorText(current.error)}</li>}
+                {hidden?.map(h => (
+                    <li key={`hidden-${h.id}`} className={`branch ghost hidden ${cheat ? 'usable' : ''}`}>
+                        <span className="p font-mono">0%</span>
+                        <div className="main">
+                            <div className="label">
+                                <E id={h.id} />
+                            </div>
+                            <div className="detail">
+                                <span className="tag dim">{h.why}</span>
+                                <span className="font-mono">
+                                    第 {h.level} 层 · 权重 {h.weight}
+                                </span>
+                                {/* 若强行让它发生的效果 */}
+                                {current.from && detail(ifForced(current.from, profile, destiny, current.hidden!.key, h.id), 'year', current.from)}
+                            </div>
+                        </div>
+                        <div className="side">
+                            {cheat && (
+                                <button className="destine" title="无视条件，强行让这个事件发生" onClick={() => forceTo(h.id, current.hidden!.key)}>
+                                    强制
+                                </button>
+                            )}
+                        </div>
+                    </li>
+                ))}
             </ul>
         </div>
     )

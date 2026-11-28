@@ -1,11 +1,11 @@
 import { useMemo } from 'react'
-import { useSetAtom } from 'jotai'
+import { useAtom, useSetAtom } from 'jotai'
 import { useStep, Step, useGameState, usePicked, useAlloc, useConfig, useProfile, useReplaced } from '@remake/hooks'
 import type { GameState } from '@remake/core'
 import { start } from '@remake/core'
 import { talents } from '@remake/data'
 import Window, { type Geometry } from '../window/Window'
-import { prophecyWindowAtom } from '../state'
+import { prophecyWindowAtom, showImpossibleAtom } from '../state'
 import { useDestine, usePickForesight, useYearForesight } from '.'
 import Browser from './Browser'
 import './Prophecy.css'
@@ -64,19 +64,28 @@ function Body() {
 export function ProphecyWindow() {
     const setOpen = useSetAtom(prophecyWindowAtom)
     const { cheat, destiny, clear } = useDestine()
+    const [impossible, setImpossible] = useAtom(showImpossibleAtom)
     return (
         <Window id="prophecy" title="命运之树" defaults={defaults} onClose={() => setOpen(false)}>
             <div className="mod-prophecy">
                 <div className="bar">
                     {cheat ? (
                         <>
-                            <span>控制台已开启：可指定分支（作弊）</span>
+                            <span>控制台已开启：可指定分支</span>
                             <span className="font-mono">已指定 {destiny.size}</span>
                             {destiny.size > 0 && <button onClick={clear}>全部取消</button>}
                         </>
                     ) : (
                         <span>未来充满变数 · 开启控制台后可指定分支</span>
                     )}
+                    <button
+                        className={`toggle ${impossible ? 'on' : ''}`}
+                        aria-pressed={impossible}
+                        title="显示概率为 0 的事件（如同“显示隐藏文件”）；已被指定的始终显示。开启控制台后可强行指定它们"
+                        onClick={() => setImpossible(!impossible)}
+                    >
+                        0% 事件 <span className="font-mono">{impossible ? 'ON' : 'OFF'}</span>
+                    </button>
                 </div>
                 <div className="content">
                     <Body />

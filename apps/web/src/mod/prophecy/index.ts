@@ -1,13 +1,13 @@
 import { useCallback, useMemo } from 'react'
 import { useAtomValue } from 'jotai'
 import { useDestiny, useProfile, FateBudget } from '@remake/hooks'
-import { foresee, condition, pick, next, pointKey } from '@remake/core'
+import { foresee, condition, pick, next, pointKey, Force } from '@remake/core'
 import type { Choice, GameState, Point } from '@remake/core'
 import type { Talent } from '@remake/data'
 import { prophecyAtom, consoleAtom } from '../state'
 
 export const useProphecy = () => useAtomValue(prophecyAtom)
-/** 指定命运（选分支）相当于作弊，需开启控制台 */
+/** 指定命运（选分支）需开启控制台 */
 export const useCheat = () => useAtomValue(consoleAtom)
 
 /** 开出给定天赋盲盒的全部分支（以所有指定都成立为条件，与实际开盒的分布一致） */
@@ -49,12 +49,15 @@ export function useDestine() {
         },
         [cheat, destiny, setDestiny],
     )
-    /** 指定一整条路径（选定某个未来） */
+    /**
+     * 指定一整条路径（选定某个未来）。
+     * 路径中本就是强行指定的、或概率为 0 的选择（force）以强行指定写入。
+     */
     const path = useCallback(
-        (choices: Pick<Choice, 'key' | 'value'>[]) => {
+        (choices: (Pick<Choice, 'key' | 'value'> & { force?: boolean })[]) => {
             if (!cheat) return
             const m = new Map(destiny)
-            for (const c of choices) m.set(c.key, c.value)
+            for (const c of choices) m.set(c.key, c.force ? new Force(c.value) : c.value)
             setDestiny(m)
         },
         [cheat, destiny, setDestiny],

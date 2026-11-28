@@ -32,7 +32,7 @@ function Chip({ point, via = [], value, p, exact, chosen, impossible, grade, lab
         : cheat
           ? chosen
               ? '点击取消指定'
-              : '点击指定为此结果（作弊）'
+              : '点击指定为此结果'
           : '开启控制台后可指定结果'
     return (
         <button

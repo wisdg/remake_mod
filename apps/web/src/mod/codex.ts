@@ -96,33 +96,66 @@ function unwrap(n: ConditionNode): ConditionNode {
     while (Array.isArray(n) && n.length === 1) n = n[0]!
     return n
 }
-function inline(n: ConditionNode): Seg[] {
+
+/**
+ * 条件表达式：原子 | 且(&)/或(|) 组。
+ * 解析出的条件树把运算符平铺在同一层，求值是“且”先于“或”（见 @remake/condition 的短路求值），
+ * 这里按同样的优先级还原出真实的结构，并合并同类嵌套，括号信息才不会丢。
+ */
+type Expr = string | { op: '&' | '|'; items: Expr[] }
+const isAtom = (e: Expr): e is string => typeof e === 'string'
+function group(op: '&' | '|', items: Expr[]): Expr {
+    const flat = items.flatMap(i => (!isAtom(i) && i.op === op ? i.items : [i]))
+    return flat.length === 1 ? flat[0]! : { op, items: flat }
+}
+function toExpr(n: ConditionNode): Expr {
     n = unwrap(n)
-    if (!Array.isArray(n)) return atomText(n)
-    const out: Seg[] = []
+    if (!Array.isArray(n)) return n
+    const runs: Expr[][] = [[]]
     n.forEach((x, i) => {
-        if (i % 2) return out.push(s(x === '&' ? ' 且 ' : ' 或 '))
-        const u = unwrap(x)
-        if (Array.isArray(u)) out.push(s('（'), ...inline(u), s('）'))
-        else out.push(...atomText(u))
+        if (i % 2) {
+            if (x === '|') runs.push([])
+        } else runs.at(-1)!.push(toExpr(x))
     })
-    return out
+    return group('|', runs.map(r => group('&', r)))
+}
+/** “任一在其中”的原子（EVT?[a,b,c] 等）本身就是一个“或” */
+const isAny = (e: Expr) => {
+    const a = isAtom(e) ? parseAtom(e) : null
+    return !!a && a.op === '?' && Array.isArray(a.value) && a.value.length > 1
 }
 
-/** 条件 → 若干行：顶层全为“且”时逐条列出；全为“或”时注明“满足其一”；混合则一行 */
+/** 单行文字；与相邻运算符不同的“或/且”组（以及“或”型原子夹在“且”中）加括号，避免歧义 */
+function inlineOf(e: Expr, parent?: '&' | '|'): Seg[] {
+    if (isAtom(e)) {
+        const text = atomText(e)
+        return parent === '&' && isAny(e) ? [s('（'), ...text, s('）')] : text
+    }
+    const out: Seg[] = []
+    e.items.forEach((x, i) => {
+        if (i) out.push(s(e.op === '&' ? ' 且 ' : ' 或 '))
+        out.push(...inlineOf(x, e.op))
+    })
+    return parent && parent !== e.op ? [s('（'), ...out, s('）')] : out
+}
+const inline = (n: ConditionNode, parent?: '&' | '|') => inlineOf(toExpr(n), parent)
+
+/** 一项：全是原子的组一行写完，含子组的则缩进展开 */
+function itemLines(e: Expr, indent: string): Ln[] {
+    if (isAtom(e) || e.items.every(isAtom)) return [[s(indent + '· '), ...inlineOf(e)]]
+    return [[s(indent + '· '), dim(e.op === '|' ? '满足其一：' : '同时满足：')], ...e.items.flatMap(i => itemLines(i, indent + '  '))]
+}
+function exprLines(e: Expr, indent: string): Ln[] {
+    if (isAtom(e) || e.op === '&') return isAtom(e) ? itemLines(e, indent) : e.items.flatMap(i => itemLines(i, indent))
+    return [[s(indent), dim('满足其一：')], ...e.items.flatMap(i => itemLines(i, indent))]
+}
+
+/** 条件 → 若干行：顶层“且”逐条列出；顶层“或”先注明“满足其一”；更深的混合嵌套逐层缩进 */
 export function conditionLines(cond: string | undefined, indent = '  '): Ln[] {
-    return cond ? conditionLinesOf(parse(cond), indent) : []
+    return cond ? exprLines(toExpr(parse(cond)), indent) : []
 }
 function conditionLinesOf(node: ConditionNode, indent: string): Ln[] {
-    const n = unwrap(node)
-    if (!Array.isArray(n)) return [[s(indent + '· '), ...atomText(n)]]
-    const ops = new Set(n.filter((_, i) => i % 2) as string[])
-    if (ops.size === 1) {
-        const operands = n.filter((_, i) => !(i % 2))
-        const head: Ln[] = ops.has('|') ? [[s(indent), dim('满足其一：')]] : []
-        return [...head, ...operands.map(o => [s(indent + '· '), ...inline(o)])]
-    }
-    return [[s(indent + '· '), ...inline(n)]]
+    return exprLines(toExpr(node), indent)
 }
 
 /** 条件中引用到的 id（按键与正负） */
@@ -226,31 +259,26 @@ export function earliest(id: number): number {
         const est = new Map<number, number>()
         const get = (e: number) => est.get(e) ?? Infinity
         // 条件中“经历过事件”需要的最早年龄：且取大、或取小；其余原子不限制
-        const need = (n: ConditionNode): number => {
-            n = unwrap(n)
-            if (!Array.isArray(n)) {
-                const a = parseAtom(n)
+        const need = (e: Expr): number => {
+            if (isAtom(e)) {
+                const a = parseAtom(e)
                 if (a?.key === 'EVT' && a.op === '?' && Array.isArray(a.value)) return Math.min(...a.value.map(get))
                 return -Infinity
             }
-            let acc = need(n[0]!)
-            for (let i = 1; i < n.length; i += 2) {
-                const v = need(n[i + 1]!)
-                acc = n[i] === '&' ? Math.max(acc, v) : Math.min(acc, v)
-            }
-            return acc
+            const v = e.items.map(need)
+            return e.op === '&' ? Math.max(...v) : Math.min(...v)
         }
         for (let changed = true; changed; ) {
             changed = false
             for (const e of events.values()) {
-                const req = e.include ? need(parse(e.include)) : -Infinity
+                const req = e.include ? need(toExpr(parse(e.include))) : -Infinity
                 let best = Infinity
                 if (!e.NoRandom)
                     for (const { age } of agesOf.get(e.id) ?? []) if (age > req && age < best) best = age
                 // 分支与父事件同年发生；父事件可能晚于其最早年龄才发生，
                 // 所以下界是 max(父事件最早年龄, 分支条件所需最早年龄)
                 for (const { parent, condition } of branchParents.get(e.id) ?? []) {
-                    const at = Math.max(get(parent), need(parse(condition)))
+                    const at = Math.max(get(parent), need(toExpr(parse(condition))))
                     if (at < best) best = at
                 }
                 if (best < get(e.id)) {
@@ -275,23 +303,20 @@ export function reachable(id: number): boolean {
     if (!reachCache) {
         const { ages: agesOf, branchParents } = idx()
         const set = new Set<number>()
-        const ok = (n: ConditionNode): boolean => {
-            n = unwrap(n)
-            if (!Array.isArray(n)) {
-                const a = parseAtom(n)
+        const ok = (e: Expr): boolean => {
+            if (isAtom(e)) {
+                const a = parseAtom(e)
                 if (a?.key === 'EVT' && a.op === '?' && Array.isArray(a.value)) return a.value.some(x => set.has(x))
                 return true
             }
-            let acc = ok(n[0]!)
-            for (let i = 1; i < n.length; i += 2) acc = n[i] === '&' ? acc && ok(n[i + 1]!) : acc || ok(n[i + 1]!)
-            return acc
+            return e.op === '&' ? e.items.every(ok) : e.items.some(ok)
         }
         for (let changed = true; changed; ) {
             changed = false
             for (const e of events.values()) {
                 if (set.has(e.id)) continue
-                const fromPool = !e.NoRandom && (agesOf.get(e.id)?.length ?? 0) > 0 && (!e.include || ok(parse(e.include)))
-                const fromBranch = (branchParents.get(e.id) ?? []).some(p => set.has(p.parent) && ok(parse(p.condition)))
+                const fromPool = !e.NoRandom && (agesOf.get(e.id)?.length ?? 0) > 0 && (!e.include || ok(toExpr(parse(e.include))))
+                const fromBranch = (branchParents.get(e.id) ?? []).some(p => set.has(p.parent) && ok(toExpr(parse(p.condition))))
                 if (fromPool || fromBranch) {
                     set.add(e.id)
                     changed = true
@@ -440,46 +465,70 @@ function excludeLines(e: Event, indent: string): Ln[] {
 
 /* ---------- 前提树 ---------- */
 
+interface TNode {
+    label: Seg[]
+    kids: TNode[]
+}
+const draw = (nodes: TNode[], prefix: string, out: Ln[]) =>
+    nodes.forEach((n, i) => {
+        const last = i === nodes.length - 1
+        out.push([s(prefix + (last ? '└─ ' : '├─ ')), ...n.label])
+        draw(n.kids, prefix + (last ? '   ' : '│  '), out)
+    })
+const hasEvt = (e: Expr): boolean =>
+    isAtom(e) ? (() => { const a = parseAtom(e); return a?.key === 'EVT' && a.op === '?' })() : e.items.some(hasEvt)
+
 /**
- * 事件的前提树：出现于哪些年龄、需要哪些条件；“本局经历过某事件”的前置逐层展开，
- * 分支来源也逐层展开。已展开过的事件不再重复（标注“见上”）。
+ * 事件的前提树：出现于哪些年龄、需要哪些条件；条件的“且 / 或”结构原样保留，
+ * “本局经历过某事件”的前置逐层展开（任一即可的并列在“经历过其一”之下），分支来源也逐层展开。
+ * 已展开过的事件不再重复（标注“见上”）。
  */
 export function prereqTree(id: number, depth: number): Ln[] {
-    const lines: Ln[] = []
     const seen = new Set<number>()
-    const node = (e: number, prefix: string, d: number, label: Seg[], suffix: Seg[] = []) => {
-        const ev = events.get(e)!
-        lines.push([s(prefix), ...label, ...E(e, 22), ...suffix, s(' '), earliestText(e)])
-        const child = prefix.replace(/[├└]─ $/, m => (m.startsWith('├') ? '│  ' : '   '))
-        if (seen.has(e)) {
-            lines[lines.length - 1]!.push(dim(' （见上）'))
-            return
+
+    /** 条件 → 树。lead 为最上层的引导语；d 为还能继续展开的事件层数 */
+    const cond = (e: Expr, d: number, lead: Seg[], parent?: '&' | '|', top = false): TNode => {
+        const head = lead.length ? [...lead, s(' ')] : lead
+        if (!(d > 0 && hasEvt(e))) return { label: [...head, ...inlineOf(e, parent)], kids: [] }
+        if (isAtom(e)) {
+            const ids = parseAtom(e)!.value as number[]
+            if (ids.length === 1) return event(ids[0]!, d - 1, [dim('前置 ')])
+            return { label: [...head, s('本局经历过其一：')], kids: ids.map(x => event(x, d - 1, [])) }
         }
+        const word = e.op === '&' ? '全部满足' : '满足其一'
+        return { label: [...lead, dim(top ? `（${word}）` : `${word}：`)], kids: e.items.map(i => cond(i, d, [], e.op)) }
+    }
+
+    const event = (e: number, d: number, tag: Seg[], suffix: Seg[] = []): TNode => {
+        const ev = events.get(e)!
+        const label = [...tag, ...E(e, 22), ...suffix, s(' '), earliestText(e)]
+        if (seen.has(e)) return { label: [...label, dim(' （见上）')], kids: [] }
         seen.add(e)
-        type Item = { line?: Ln; sub?: [number, Seg[], Seg[]?] }
-        const items: Item[] = []
+        const kids: TNode[] = []
         const where = ageRanges(e)
-        if (ev.NoRandom) items.push({ line: [s('仅经由分支发生')] })
-        else if (where.length) items.push({ line: [s('出现于 '), s(where.slice(0, 3).join('；')), ...(where.length > 3 ? [dim(` …共 ${where.length} 段`)] : [])] })
-        else if (!(idx().branchParents.get(e) ?? []).length) items.push({ line: [s('不在任何事件池中，也没有分支导向')] })
-        if (ev.include) items.push({ line: [s('需要 '), ...inline(parse(ev.include))] })
+        if (ev.NoRandom) kids.push({ label: [s('仅经由分支发生')], kids: [] })
+        else if (where.length) kids.push({ label: [s('出现于 '), s(where.slice(0, 3).join('；')), ...(where.length > 3 ? [dim(` …共 ${where.length} 段`)] : [])], kids: [] })
+        else if (!(idx().branchParents.get(e) ?? []).length) kids.push({ label: [s('不在任何事件池中，也没有分支导向')], kids: [] })
+        if (ev.include) kids.push(cond(toExpr(parse(ev.include)), d, [s('需要')], undefined, true))
         if (ev.exclude) {
             const { repeat, rest } = splitSelf(ev)
-            if (rest) items.push({ line: [s('且不能 '), ...inline(rest), ...(repeat ? [dim('；不会重复发生')] : [])] })
-            else if (repeat) items.push({ line: [dim('不会重复发生')] })
+            if (rest) {
+                const x = toExpr(rest)
+                kids.push(
+                    isAtom(x) || x.items.every(isAtom)
+                        ? { label: [s('若 '), ...inlineOf(x), s(' 则不会出现'), ...(repeat ? [dim('；不会重复发生')] : [])], kids: [] }
+                        : { label: [s('若满足下列则不会出现'), ...(repeat ? [dim('（另：不会重复发生）')] : []), dim(x.op === '&' ? '（全部满足）' : '（满足其一）')], kids: x.items.map(i => cond(i, 0, [], x.op)) },
+                )
+            } else if (repeat) kids.push({ label: [dim('不会重复发生')], kids: [] })
         }
-        if (d > 0) {
-            const pre = new Set<number>()
-            for (const r of refsOf(ev.include)) if (r.key === 'EVT' && r.positive) r.ids.forEach(x => pre.add(x))
-            for (const x of pre) items.push({ sub: [x, [dim('前置 ')]] })
-            for (const p of idx().branchParents.get(e) ?? []) items.push({ sub: [p.parent, [dim('分支自 ')], [dim('（若 '), ...inline(parse(p.condition)), dim('）')]] })
-        }
-        items.forEach((it, i) => {
-            const branch = i === items.length - 1 ? '└─ ' : '├─ '
-            if (it.line) lines.push([s(child + branch), ...it.line])
-            else node(it.sub![0], child + branch, d - 1, it.sub![1], it.sub![2])
-        })
+        if (d > 0)
+            for (const p of idx().branchParents.get(e) ?? [])
+                kids.push(event(p.parent, d - 1, [dim('分支自 ')], [dim('（若 '), ...inline(parse(p.condition)), dim('）')]))
+        return { label, kids }
     }
-    node(id, '', depth, [])
+    const lines: Ln[] = []
+    const root = event(id, depth, [])
+    lines.push(root.label)
+    draw(root.kids, '', lines)
     return lines
 }

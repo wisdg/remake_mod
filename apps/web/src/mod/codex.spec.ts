@@ -13,13 +13,22 @@ describe('条件翻译', () => {
     test('顶层“或”注明满足其一', () => {
         expect(text(conditionLines('(MNY<8)|(TLT?[1012])'))).toBe('  满足其一：\n  · 家境 < 8\n  · 拥有天赋 乡间微风')
     })
-    test('混合嵌套加括号', () => {
+    test('“或”嵌在“且”里：同一行写完，不丢括号信息', () => {
         // 顶层为“且”：逐条；第二条内部的“或”整行成立，无需括号
         expect(text(conditionLines('(EVT?[10365])&((TLT?[1033,1122])|(EVT?[10715]))'))).toBe(
             '  · 本局经历过「你突破到元婴一层。」#10365\n  · 拥有天赋 十死无生 或 急了急了 或 本局经历过「你发现了大统一模型。」#10715',
         )
-        // 真正的混合：加括号
-        expect(text(conditionLines('(INT>1)&(STR>1)|(MNY>1)'))).toBe('  · （智力 > 1） 且 （体质 > 1） 或 （家境 > 1）'.replace(/（(\S+ > 1)）/g, '$1'))
+    })
+    test('“且”先于“或”（与求值一致）；更深的混合逐层缩进', () => {
+        expect(text(conditionLines('(INT>1)&(STR>1)|(MNY>1)'))).toBe('  满足其一：\n  · 智力 > 1 且 体质 > 1\n  · 家境 > 1')
+        expect(text(conditionLines('(INT>1)&((STR>1)|(MNY>1)&(CHR>1)|(SPR>1))'))).toBe(
+            '  · 智力 > 1\n  · 满足其一：\n    · 体质 > 1\n    · 家境 > 1 且 颜值 > 1\n    · 快乐 > 1',
+        )
+    })
+    test('单行写法：“且”里夹着“任一”原子要加括号，避免被读成连续的“或/且”', () => {
+        const t = text(prereqTree(11451, 0))
+        expect(t).toContain('需要 拥有天赋 魔法棒 且 （本局经历过「你出生了，是个女孩。」#10002 或 ')
+        expect(t).toContain('#10111） 且 （本局经历过「你开始看动漫。」#10007 或 「你开始看动漫。」#10008）')
     })
     test('各类原子', () => {
         expect(text(conditionLines('TLT![1003,1004]'))).toBe('  · 没有天赋 生而为男、生而为女')
@@ -79,6 +88,16 @@ describe('反查', () => {
         expect(t2).toContain('排除条件')
         expect(t2).toContain('· 不会重复发生')
         expect(t2).toMatch(/本局经历过「你和父母一同进了城。」#10025/)
+    })
+    test('前提树保留“且 / 或”结构（回归：11451 的前置曾被摊平，且/或交替难以理解）', () => {
+        const t = text(prereqTree(11451, 2))
+        // 两组“任一经历过”是“且”的关系，组内是“或”的关系
+        expect(t).toMatch(/需要（全部满足）\n[│ ] *├─ 拥有天赋 魔法棒\n[│ ] *├─ 本局经历过其一：/)
+        expect(t).toMatch(/└─ 本局经历过其一：\n {6}├─ 「你开始看动漫。」#10007/)
+        // 同一组下才是并列的备选
+        const lines = t.split('\n')
+        const group = lines.findIndex(l => l.includes('本局经历过其一'))
+        expect(lines[group + 1]).toContain('#10002')
     })
     test('前提树逐层展开，重复处标注', () => {
         const t = text(prereqTree(10370, 3))

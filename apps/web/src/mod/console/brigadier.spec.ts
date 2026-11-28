@@ -26,7 +26,7 @@ function make() {
                 ]),
             ).executes(c => void c.source.log.push(`mode ${c.get('m')}`)),
         ),
-        L('js').then(argument<S, string>('code', greedy()).executes(c => void c.source.log.push(`js ${c.get('code')}`))),
+        L('say').then(argument<S, string>('code', greedy()).executes(c => void c.source.log.push(`say ${c.get('code')}`))),
         L('life')
             .requires(s => s.alive)
             .executes(c => void c.source.log.push('life')),
@@ -97,7 +97,7 @@ describe('execute', () => {
         expect(run('mode 名人')).toEqual(['mode celebrity'])
     })
     test('贪婪参数', () => {
-        expect(run('js 1 + "a b"')).toEqual(['js 1 + "a b"'])
+        expect(run('say 1 + "a b"')).toEqual(['say 1 + "a b"'])
     })
     test('requires 控制可用性', () => {
         expect(err('life').message).toBe('未知命令')

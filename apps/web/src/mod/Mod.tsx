@@ -1,8 +1,10 @@
-import { useCallback, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useRef, useState } from 'react'
 import { useAtom, useSetAtom } from 'jotai'
-import { fabAtom, fabPosAtom, prophecyAtom, consoleAtom, prophecyWindowAtom } from './state'
+import { fabAtom, fabPosAtom, prophecyAtom, consoleAtom, prophecyWindowAtom, editorsAtom } from './state'
 import { useUnlockGesture } from './gesture'
-import Console from './console/Console'
+// 控制台与编辑器（含命令树、脚本语言、拼音词库）按需加载：不开控制台就不下载
+const Console = lazy(() => import('./console/Console'))
+const FunctionEditor = lazy(() => import('./console/FunctionEditor'))
 import ProphecyWindow from './prophecy/ProphecyWindow'
 import './Mod.css'
 
@@ -74,7 +76,7 @@ function Fab() {
                 >
                     <Toggle label="预言" desc="揭示隐藏信息与随机的概率" on={prophecy} flip={() => setProphecy(!prophecy)} />
                     {prophecy && <Toggle label="命运之树" desc="逐年展开未来分支" on={treeOn} flip={() => setTree(!treeOn)} />}
-                    <Toggle label="控制台" desc="开发调试命令行 · 可指定命运（作弊）" on={consoleOn} flip={() => setConsole(!consoleOn)} />
+                    <Toggle label="控制台" desc="开发调试命令行 · 可指定命运" on={consoleOn} flip={() => setConsole(!consoleOn)} />
                     <li
                         className="hide"
                         onClick={() => {
@@ -93,6 +95,7 @@ function Fab() {
 export function Mod() {
     const [fab, setFab] = useAtom(fabAtom)
     const [consoleOn] = useAtom(consoleAtom)
+    const [editors] = useAtom(editorsAtom)
     const [prophecy] = useAtom(prophecyAtom)
     const [treeOn] = useAtom(prophecyWindowAtom)
     const unlock = useCallback(() => setFab(true), [setFab])
@@ -101,7 +104,12 @@ export function Mod() {
         <>
             {fab && <Fab />}
             {prophecy && treeOn && <ProphecyWindow />}
-            {consoleOn && <Console />}
+            <Suspense fallback={null}>
+                {consoleOn && <Console />}
+                {editors.map(name => (
+                    <FunctionEditor key={name} name={name} />
+                ))}
+            </Suspense>
         </>
     )
 }

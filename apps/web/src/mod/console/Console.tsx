@@ -1,6 +1,6 @@
 import { useMemo, useRef, useLayoutEffect } from 'react'
 import { atom, useAtom, useSetAtom } from 'jotai'
-import { consoleAtom } from '../state'
+import { consoleAtom, editorsAtom } from '../state'
 import Window, { windowAtom, type Geometry } from '../window/Window'
 import CommandInput from './CommandInput'
 import { execute, type Line, type Source } from './commands'
@@ -21,6 +21,7 @@ const geometryAtom = windowAtom('console', defaults)
 
 export function Console() {
     const setOpen = useSetAtom(consoleAtom)
+    const setEditors = useSetAtom(editorsAtom)
     const [geometry, setGeometry] = useAtom(geometryAtom)
     const [lines, setLines] = useAtom(linesAtom)
     const [history, setHistory] = useAtom(historyAtom)
@@ -36,8 +37,13 @@ export function Console() {
                 if (buffer.current) buffer.current.push(l)
                 else setLines(ls => [...ls, l].slice(-MaxLines))
             },
+            clear() {
+                if (buffer.current) buffer.current.length = 0
+                setLines([])
+            },
+            edit: name => setEditors(names => (names.includes(name) ? names : [...names, name])),
         }),
-        [setLines],
+        [setLines, setEditors],
     )
 
     // 仅当已在底部时跟随新输出，不打断向上翻看/选择
@@ -50,13 +56,13 @@ export function Console() {
 
     const submit = (line: string) => {
         setHistory(h => (h[0] === line ? h : [line, ...h].slice(0, 100)))
-        if (line.trim() === 'clear') return setLines([])
         buffer.current = [{ kind: 'in', segs: [{ text: line }] }]
         execute(line, source)
         const out = buffer.current
         buffer.current = null
         stick.current = true
-        setLines(ls => [...ls, ...out].slice(-MaxLines))
+        // clear 会清空缓冲（命令回显随之消失）：此时整屏以清空后的输出为准
+        setLines(ls => (out.some(l => l.kind === 'in') ? [...ls, ...out] : out).slice(-MaxLines))
     }
 
     return (

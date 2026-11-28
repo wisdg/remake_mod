@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAtomValue } from 'jotai'
-import { gameStateAtom } from '@remake/hooks'
+import { gameStateAtom, stepAtom } from '@remake/hooks'
 import type { Suggestion } from './brigadier'
 import { dispatcher, type Source } from './commands'
 
@@ -27,6 +27,7 @@ function textWidth(text: string, el: HTMLElement) {
 export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: Props) {
     // 人生开始/结束会改变 life 等命令的可用性
     useAtomValue(gameStateAtom)
+    useAtomValue(stepAtom)
     const [value, setValue] = useState('')
     const [cursor, setCursor] = useState(0)
     const [scroll, setScroll] = useState(0)

@@ -1,6 +1,7 @@
-import { talents, achievements, events } from '@remake/data'
+import { talents, achievements, events, characters } from '@remake/data'
 import type { ArgumentType, SuggestionsBuilder } from './brigadier'
 import { quote } from './brigadier'
+import { rank, bestRank } from './pinyin'
 
 export function integer(min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER): ArgumentType<number> {
     return {
@@ -48,13 +49,15 @@ export function choice<T>(kind: string, options: Choice<T>[] | (() => Choice<T>[
             return hit.value
         },
         suggest(b) {
-            const q = b.remainingLower
-            for (const o of all()) {
-                const keys = [o.text, ...(o.aliases ?? []), o.tooltip ?? ''].map(k => k.toLowerCase())
-                if (!q || keys.some(k => k.includes(q))) {
-                    const alias = o.aliases?.length ? ` (${o.aliases.join(' ')})` : ''
-                    b.suggest(o.text, { tooltip: (o.tooltip ?? '') + alias })
-                }
+            // 按名称、别名、说明匹配（含拼音），名称与别名的命中排在说明之前
+            const q = b.remaining
+            const ranked = all()
+                .map(o => [bestRank(q, [o.text, ...(o.aliases ?? [])]), bestRank(q, [o.tooltip ?? '']), o] as const)
+                .filter(([a, t]) => a >= 0 || t >= 0)
+                .sort((x, y) => (x[0] < 0 ? 9 : x[0]) - (y[0] < 0 ? 9 : y[0]))
+            for (const [, , o] of ranked) {
+                const alias = o.aliases?.length ? ` (${o.aliases.join(' ')})` : ''
+                b.suggest(o.text, { tooltip: (o.tooltip ?? '') + alias })
             }
         },
     }
@@ -101,21 +104,20 @@ function reference<T>(c: Catalog<T>): ArgumentType<number> {
             throw reader.error(`未知${c.kind}: ${token}`, start)
         },
         suggest(b: SuggestionsBuilder) {
-            const q = b.remaining.replace(/^["']/, '').toLowerCase()
+            const q = b.remaining.replace(/^["']/, '')
             const ranked: [number, number, T][] = []
             for (const [id, t] of list) {
-                const name = c.name?.(t).toLowerCase() ?? ''
+                // 名称：字面前缀 0 / 字面子串 1 / 拼音 2~3；其后 id 前缀、说明文字。事件没有名称，按文本匹配（拼音需 3 个字母以上，免得太杂）
+                const byName = c.name ? rank(q, c.name(t)) : q.length >= 3 ? rank(q, c.detail(t)) : -1
                 const score = !q
                     ? 0
-                    : name.startsWith(q)
-                      ? 0
-                      : name.includes(q)
-                        ? 1
-                        : String(id).startsWith(q)
-                          ? 2
-                          : c.detail(t).toLowerCase().includes(q)
-                            ? 3
-                            : -1
+                    : byName >= 0
+                      ? byName
+                      : String(id).startsWith(q)
+                        ? 4
+                        : c.detail(t).toLowerCase().includes(q.toLowerCase())
+                          ? 5
+                          : -1
                 if (score >= 0) ranked.push([score, id, t])
             }
             ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1])
@@ -152,3 +154,29 @@ export const event = () =>
         detail: e => e.event,
         grade: e => e.grade ?? 0,
     })
+
+export const UniqueName = '独一无二的我'
+/** 名人模式的角色：数据里的名人（按名称），或唯一角色 */
+export function chara(): ArgumentType<number | 'unique'> {
+    const named = reference({
+        kind: '名人',
+        items: characters,
+        name: c => c.name,
+        detail: c => `${c.talent.length} 个天赋`,
+        grade: () => 0,
+    })
+    const isUnique = (t: string) => t === UniqueName || t === 'unique'
+    return {
+        parse(reader) {
+            if (isUnique(reader.clone().readString())) {
+                reader.readString()
+                return 'unique'
+            }
+            return named.parse(reader)
+        },
+        suggest(b) {
+            if (UniqueName.includes(b.remaining) || 'unique'.includes(b.remainingLower)) b.suggest(UniqueName, { tooltip: '唯一角色（unique generate 生成）' })
+            named.suggest?.(b)
+        },
+    }
+}

@@ -20,6 +20,7 @@
         "@remake/thirdparty-bili-toy": "workspace:*",
         "@remake/vitex": "workspace:*",
         "jotai": "^3.0.1",
+        "pinyin-pro": "^3.29.5",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "react-hot-toast": "^2.6.1"

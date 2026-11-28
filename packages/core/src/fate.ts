@@ -6,12 +6,13 @@ import type { Properties } from './state'
  * 随机点：游戏中每一处由命运决定的选择。
  * - replace：天赋盲盒开出什么
  * - property：随机属性天赋第 times 次触发加到哪一项
- * - event：某一年发生哪个事件
+ * - event：某一年发生哪个事件。时光倒流会让同一年龄再走一遍，所以事件点由
+ *   “年龄 + 该年龄第几次到达（nth，从 0 起）”确定：同一个点不会被两次经历混用
  */
 export type Point =
     | { kind: 'replace'; talent: Talent['id'] }
     | { kind: 'property'; talent: Talent['id']; times: number }
-    | { kind: 'event'; age: number }
+    | { kind: 'event'; age: number; nth: number }
 
 export type PointValue<P extends Point> = P extends { kind: 'replace' }
     ? Talent['id']
@@ -26,14 +27,32 @@ export function pointKey(p: Point): string {
         case 'property':
             return `property:${p.talent}:${p.times}`
         case 'event':
-            return `event:${p.age}`
+            return `event:${p.age}:${p.nth}`
     }
 }
+
+/** pointKey 的逆运算 */
+export function pointOfKey(key: string): Point {
+    const [kind, a, b] = key.split(':')
+    if (kind === 'replace') return { kind, talent: Number(a) }
+    if (kind === 'property') return { kind, talent: Number(a), times: Number(b) }
+    return { kind: 'event', age: Number(a), nth: Number(b) }
+}
+
+/**
+ * 强行指定：无视条件，让该结果发生（即便当前的概率为 0）。
+ * 普通指定是“以它成立为条件”看待未来；强行指定是干预：直接把它写进未来，不改变上游各点的概率。
+ * 目前只用于事件。
+ */
+export class Force<V = unknown> {
+    constructor(readonly value: V) {}
+}
+export const unforce = (pin: unknown) => (pin instanceof Force ? pin.value : pin)
 
 /** 命运：在随机点上从带权选项中作出选择（无可选项时为 null） */
 export interface Fate {
     choose<P extends Point>(point: P, options: WeightItem<PointValue<P>>[]): PointValue<P> | null
-    /** 该点被指定的结果（仅当它在选项中时有效） */
+    /** 该点被指定的结果（普通指定仅当它在选项中时有效；Force 则无条件生效） */
     forced?(point: Point): unknown
 }
 
@@ -42,7 +61,7 @@ export const chance: Fate = {
     choose: (_, options) => pickWeight(options),
 }
 
-/** 被指定的命运（作弊）：指定且可达的点取指定值，其余按 base 决定 */
+/** 被指定的命运：指定且可达的点取指定值，其余按 base 决定 */
 export function destined(overrides: ReadonlyMap<string, unknown>, base: Fate = chance): Fate {
     if (!overrides.size) return base
     const forced = (point: Point) => overrides.get(pointKey(point))
@@ -50,6 +69,7 @@ export function destined(overrides: ReadonlyMap<string, unknown>, base: Fate = c
         forced,
         choose(point, options) {
             const v = forced(point)
+            if (v instanceof Force) return v.value as PointValue<typeof point>
             if (v !== undefined && options.some(([o, w]) => o === v && w > 0)) return v as PointValue<typeof point>
             return base.choose(point, options)
         },
@@ -63,8 +83,8 @@ export interface Choice {
     value: unknown
     p: number
     alternatives: [unknown, number][]
-    /** 指定状态：未指定 / 已按指定 / 指定值不在选项中（不可达） */
-    forced: 'no' | 'yes' | 'unreachable'
+    /** 指定状态：未指定 / 已按指定 / 指定值不在选项中（不可达） / 强行指定（无视选项） */
+    forced: 'no' | 'yes' | 'unreachable' | 'force'
 }
 
 export interface Branch<R> {
@@ -90,7 +110,7 @@ function normalize<T>(options: WeightItem<T>[]): [T, number][] {
 
 /**
  * 预见：用真正的游戏逻辑把所有随机点的每个分支都走一遍，得到精确的分支与概率。
- * 指定（作弊）的点只走指定分支。分支数超过 budget 时改为抽样 samples 次估计。
+ * 指定的点只走指定分支。分支数超过 budget 时改为抽样 samples 次估计。
  */
 export function foresee<R>(
     run: (fate: Fate) => R,
@@ -99,6 +119,7 @@ export function foresee<R>(
     const forcedOf = (point: Point, alternatives: [unknown, number][]) => {
         const v = overrides.get(pointKey(point))
         if (v === undefined) return { state: 'no' as const }
+        if (v instanceof Force) return { state: 'force' as const, value: v.value }
         if (alternatives.some(([o]) => o === v)) return { state: 'yes' as const, value: v }
         return { state: 'unreachable' as const }
     }
@@ -107,11 +128,12 @@ export function foresee<R>(
         const fate: Fate = {
             choose(point, options) {
                 const alternatives = normalize(options)
-                if (!alternatives.length) return null
                 const f = forcedOf(point, alternatives)
+                // 没有任何可选项时，只有强行指定还能决定结果
+                if (!alternatives.length && f.state !== 'force') return null
                 let value: unknown
                 let p: number
-                if (f.state === 'yes') {
+                if (f.state === 'yes' || f.state === 'force') {
                     // 被指定的点视为只有一个选项，保持与穷举脚本的深度对齐
                     decide(path.length, [[f.value, 1]])
                     value = f.value
@@ -184,8 +206,8 @@ export function distributionAt<R>(foresight: Foresight<R>, key: string) {
         const c = b.path.find(c => c.key === key)
         if (!c) continue
         reach += b.p
-        if (c.forced === 'yes') {
-            forced = 'yes'
+        if (c.forced === 'yes' || c.forced === 'force') {
+            forced = c.forced
             forcedValue = c.value
             for (const [v, p] of c.alternatives) values.set(v, (values.get(v) ?? 0) + b.p * p)
         } else {
@@ -205,6 +227,7 @@ const naturalOf = (c: Choice) => c.alternatives.find(([v]) => v === c.value)?.[1
 /**
  * 以“所有指定都成立”为条件重新加权：
  * 分支权重 × 其中被指定选择的自然概率，并去掉含不可达指定的分支，再归一化。
+ * 强行指定是干预而非条件，不参与加权。
  * 结果即 P(分支 | 所有在此出现的指定都取指定值)，前面的随机点因此受后面指定的约束。
  * 若没有任何分支能同时满足全部指定，返回原预见并标记 consistent = false
  * （此时按“走到时能强制则强制”的原语义）。

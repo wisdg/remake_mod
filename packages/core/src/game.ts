@@ -8,7 +8,7 @@ import { pull, exclude, replacement, additionalPoints } from './talent'
 import { trigger as ttr } from './talent'
 import { trigger as atr } from './achievement'
 import { trigger as etr, check as ec } from './event'
-import { chance, type Fate } from './fate'
+import { chance, type Fate, type Point } from './fate'
 import { produce, enableMapSet } from 'immer'
 enableMapSet()
 
@@ -48,24 +48,34 @@ export interface NextResult {
     end: boolean
 }
 
+/** 下一年的事件随机点：下一个年龄，以及该年龄是第几次到达 */
+export function nextEventPoint(state: GameState): Extract<Point, { kind: 'event' }> {
+    const age = state.props.current.age + 1
+    return { kind: 'event', age, nth: state.visits.get(age) ?? 0 }
+}
+
 export function next(
     state: GameState,
     profile: ProfileState,
     fate: Fate = chance,
 ): NextResult {
-    let s = produce(state, draft => {
+    const point = nextEventPoint(state)
+    const age = point.age
+    const s = produce(state, draft => {
         draft.props = propsEffect(state.props, { age: 1 })
+        draft.visits.set(age, point.nth + 1)
     })
-    const age = s.props.current.age
     const tr = ttr(s, profile, fate)
     const events = ages.get(age)!.event
     let event: Event['id'] | null = null
     for (const level of events) {
         const filtered = level.filter(([e]) => ec(e, tr.state, profile))
         if (filtered.length < 1) continue
-        event = fate.choose({ kind: 'event', age }, filtered)
+        event = fate.choose(point, filtered)
         break
     }
+    // 没有任何可选事件：只有强行指定还能决定
+    if (event === null) event = fate.choose(point, [])
     if (event === null)
         throw new Error('No event could be picked for age ' + age)
     const er = etr(event, tr.state, profile)

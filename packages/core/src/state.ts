@@ -35,6 +35,7 @@ export interface GameState {
     events: Set<Event['id']> // 本局触发过的事件
     achievements: Set<Achievement['id']> // 本局达成的成就
     talentTriggers: Map<Talent['id'], number> // 本局天赋触发次数
+    visits: Map<number, number> // 本局各年龄到达过几次（时光倒流会让同一年龄重复到达）
 }
 
 /** 持久化存储的数据 */
@@ -59,6 +60,7 @@ export function createState(
         events: new Set(),
         achievements: new Set(),
         talentTriggers: new Map(),
+        visits: new Map(),
     }
 }
 

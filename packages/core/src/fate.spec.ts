@@ -1,11 +1,12 @@
 import { expect, test, describe } from 'bun:test'
 import { pickWeight } from '@remake/vitex'
 import { talents } from '@remake/data'
-import { createState } from './state'
+import { createState, propsEffect } from './state'
 import { exclude } from './talent'
 import { uniqueGenerate } from './character'
-import { pick, next } from './game'
-import { foresee, destined, distributionAt, pointKey, chance, recording, fulfil, condition, destinedRun } from './fate'
+import { pick, next, nextEventPoint } from './game'
+import { foresee, destined, distributionAt, pointKey, pointOfKey, Force, chance, recording, fulfil, condition, destinedRun } from './fate'
+import type { Point } from './fate'
 import { enableMapSet } from 'immer'
 enableMapSet()
 
@@ -69,7 +70,7 @@ describe('foresee', () => {
         close(sum([...nested.values.values()]), 1)
     })
 
-    test('指定（作弊）只走指定分支，并保留自然分布', () => {
+    test('指定只走指定分支，并保留自然分布', () => {
         const overrides = new Map([[pointKey({ kind: 'replace', talent: 1145 }), 1133]])
         expect(pick([1145], destined(overrides)).talents.chains.get(1145)).toEqual([1133])
         const f = foresee(fate => pick([1145], fate), { overrides })
@@ -104,7 +105,7 @@ describe('foresee', () => {
 
     test('指定事件', () => {
         const state = createState(allocation, [])
-        const forced = new Map([[pointKey({ kind: 'event', age: 0 }), 10002]])
+        const forced = new Map([[pointKey({ kind: 'event', age: 0, nth: 0 }), 10002]])
         expect(next(state, profile, destined(forced)).events[0]).toBe(10002)
     })
 
@@ -149,18 +150,18 @@ describe('recording / fulfil', () => {
         const key = pointKey({ kind: 'property', talent: 1141, times: 0 })
         const overrides = new Map<string, unknown>([
             [key, 'money'],
-            [pointKey({ kind: 'event', age: 5 }), 10001], // 未来的点保留
+            [pointKey({ kind: 'event', age: 5, nth: 0 }), 10001], // 未来的点保留
         ])
         const { fate, realized } = recording(destined(overrides))
         const r = next(state, profile, fate)
-        expect(realized.map(c => c.key)).toEqual([key, pointKey({ kind: 'event', age: 0 })])
+        expect(realized.map(c => c.key)).toEqual([key, pointKey({ kind: 'event', age: 0, nth: 0 })])
         expect(realized[0]!.value).toBe('money')
         expect(r.events[0]).toBe(realized[1]!.value as number)
         // 预见中存在一条与实际完全相同的路径
         const f = foresee(fate => next(state, profile, fate))
         expect(f.branches.some(b => b.path.map(c => `${c.key}=${c.value}`).join() === realized.map(c => `${c.key}=${c.value}`).join())).toBe(true)
         const left = fulfil(overrides, realized)
-        expect([...left.keys()]).toEqual([pointKey({ kind: 'event', age: 5 })])
+        expect([...left.keys()]).toEqual([pointKey({ kind: 'event', age: 5, nth: 0 })])
         expect(fulfil(left, realized)).toBe(left)
     })
 })
@@ -197,7 +198,7 @@ describe('以指定为条件', () => {
     test('同一年内：事件指定约束先发生的随机属性', () => {
         // 体质 -1 + 阴间大会员(随机属性+8)：指定 0 岁“胎死腹中”(体质<0) 时，随机属性不能落在体质
         const state = createState({ ...allocation, strength: -1 }, [1141])
-        const ev = pointKey({ kind: 'event', age: 0 })
+        const ev = pointKey({ kind: 'event', age: 0, nth: 0 })
         const f = condition(foresee(fate => next(state, profile, fate), { overrides: new Map([[ev, 10494]]) }))
         expect(f.consistent).toBe(true)
         const d = distributionAt(f, pointKey({ kind: 'property', talent: 1141, times: 0 }))
@@ -217,5 +218,65 @@ describe('以指定为条件', () => {
     test('无相关指定时按天意直接运行', () => {
         const { realized } = destinedRun(fate => pick([1146], fate), new Map([['event:99', 1]]), { relevant: k => k.startsWith('replace:') })
         expect(realized).toHaveLength(1)
+    })
+})
+
+describe('时光倒流与强行指定', () => {
+    const at = (age: number, talents: number[] = []) => {
+        const s = createState(allocation, talents)
+        return { ...s, props: propsEffect(s.props, { age: age + 1 }) }
+    }
+
+    test('同一年龄到达两次是两个不同的随机点', () => {
+        // 15 岁强行发生“时光倒流 5 年”(#11468)，回到 10 岁
+        const s0 = at(14)
+        const first = nextEventPoint(s0)
+        expect(first).toEqual({ kind: 'event', age: 15, nth: 0 })
+        const pins = new Map<string, unknown>([[pointKey(first), new Force(11468)]])
+        const { fate, realized } = recording(destined(pins))
+        const r = next(s0, profile, fate)
+        expect(r.events[0]).toBe(11468)
+        expect(r.state.props.current.age).toBe(10)
+        // 再次走到 15 岁：同一年龄的第二次，点不同
+        const s1 = { ...r.state, props: propsEffect(r.state.props, { age: 4 }) }
+        const second = nextEventPoint(s1)
+        expect(second).toEqual({ kind: 'event', age: 15, nth: 1 })
+        expect(pointKey(second)).not.toBe(pointKey(first))
+        // 第一次发生后只移除第一次的指定，第二次的指定保留且互不干扰
+        const both = new Map(pins).set(pointKey(second), new Force(10002))
+        const left = fulfil(both, realized)
+        expect([...left.keys()]).toEqual([pointKey(second)])
+        expect(next(s1, profile, destined(left)).events[0]).toBe(10002)
+    })
+
+    test('强行指定：无视条件，是干预而非条件，不改变上游概率', () => {
+        const s0 = at(14)
+        const point = nextEventPoint(s0)
+        const natural = foresee(fate => next(s0, profile, fate)).branches.map(b => b.result!.events[0])
+        expect(natural).not.toContain(10002)
+        const pins = new Map<string, unknown>([[pointKey(point), new Force(10002)]])
+        const f = condition(foresee(fate => next(s0, profile, fate), { overrides: pins }))
+        expect(f.branches).toHaveLength(1)
+        expect(f.branches[0]!.path[0]!.forced).toBe('force')
+        expect(f.branches[0]!.result!.events[0]).toBe(10002)
+        close(f.branches[0]!.p, 1)
+        expect(destinedRun(fate => next(s0, profile, fate), pins).result.events[0]).toBe(10002)
+    })
+
+    test('强行指定可以决定“无事件可选”的一年；普通指定不行', () => {
+        const state = createState(allocation, [1003, 1004])
+        const point = nextEventPoint(state)
+        expect(() => next(state, profile, destined(new Map([[pointKey(point), 10002]])))).toThrow()
+        const forced = destined(new Map([[pointKey(point), new Force(10002)]]))
+        expect(next(state, profile, forced).events[0]).toBe(10002)
+    })
+
+    test('pointOfKey 是 pointKey 的逆运算', () => {
+        const points: Point[] = [
+            { kind: 'replace', talent: 1146 },
+            { kind: 'property', talent: 1141, times: 2 },
+            { kind: 'event', age: 15, nth: 1 },
+        ]
+        for (const p of points) expect(pointOfKey(pointKey(p))).toEqual(p)
     })
 })

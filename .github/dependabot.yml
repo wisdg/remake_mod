@@ -1,11 +1,33 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-
+# Dependabot 版本更新。
+# 同类升级合并成一个 PR（一次合并、一次验证）；大版本不入组，单独一个 PR，便于逐个评估。
+# 依赖按声明顺序归入第一个匹配的组。
 version: 2
 updates:
-  - package-ecosystem: "npm" # See documentation for possible values
-    directory: "/" # Location of package manifests
+  - package-ecosystem: "npm" # pnpm 工作区：根目录统一管理 apps/* 与 packages/*
+    directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # 构建与测试工具链：vite、vitest、各类插件、浏览器环境
+      build-tooling:
+        patterns: ["vite", "vite-*", "vitest", "@vitest/*", "@vitejs/*", "happy-dom", "@happy-dom/*", "@testing-library/*"]
+        update-types: ["minor", "patch"]
+      # 代码检查：eslint 与 typescript-eslint 的各个包要一起升（版本需对齐）
+      lint:
+        patterns: ["eslint", "eslint-*", "@eslint/*", "typescript-eslint", "@typescript-eslint/*", "typescript", "prettier"]
+        update-types: ["minor", "patch"]
+      # React 全家：react / react-dom / 类型 / 终端界面 ink
+      react:
+        patterns: ["react", "react-*", "@types/react", "@types/react-*", "ink", "ink-*"]
+        update-types: ["minor", "patch"]
+      # 其余的小版本与补丁
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "github-actions" # deploy.yml 里用到的 actions
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]

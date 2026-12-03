@@ -36,7 +36,7 @@
     "test:hooks": "pnpm --filter @remake/hooks test"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.4",
+    "@types/bun": "^1.4.5",
     "@typescript-eslint/eslint-plugin": "^8.73.0",
     "@typescript-eslint/parser": "^8.73.0",
     "@typescript/native": "npm:typescript@^7.0.2",

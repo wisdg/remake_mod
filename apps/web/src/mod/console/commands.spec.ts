@@ -447,6 +447,19 @@ describe('destiny：过去与未来', () => {
         expect(store.get(hooks.destinyAtom).size).toBe(0)
     })
 
+    test('event why 检查下一年的自然概率，不消耗指定或推进时间线', () => {
+        start(0)
+        run('destiny force next 11451')
+        const pins = store.get(hooks.destinyAtom)
+        const state = store.get(hooks.gameStateAtom)
+        run('event why 11451')
+        expect(errors()).toEqual([])
+        expect(said()).toContain('未加入该年龄池')
+        expect(said()).toContain('主事件 0.00% · 分支带入 0.00%')
+        expect(store.get(hooks.destinyAtom)).toBe(pins)
+        expect(store.get(hooks.gameStateAtom)).toBe(state)
+    })
+
     test('插入即时事件不计年，回退保留目标年开始前的插入记录', () => {
         start(0)
         run('life event 10069', 'destiny force next 10002', 'life next', 'life event 11451', 'eval years')

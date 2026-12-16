@@ -1,5 +1,5 @@
 import type { Achievement, Event, Talent } from '@remake/data'
-import { ages, AchievementOpportunity as Ao } from '@remake/data'
+import { ages, events, AchievementOpportunity as Ao } from '@remake/data'
 import type { GameState, ProfileState } from './state'
 import { createState, nextProfile, propsEffect } from './state'
 import { summary as stateSummary } from './state'
@@ -54,11 +54,14 @@ export function nextEventPoint(state: GameState): Extract<Point, { kind: 'event'
     return { kind: 'event', age, nth: state.visits.get(age) ?? 0 }
 }
 
-export function next(
+export const world = { ages, events }
+
+/** 天赋效果结算后，第一个非空层参与主事件抽取。编辑预览可传入独立的数据副本。 */
+export function prepareYear(
     state: GameState,
     profile: ProfileState,
-    fate: Fate = chance,
-): NextResult {
+    fate: Fate,
+) {
     const point = nextEventPoint(state)
     const age = point.age
     const s = produce(state, draft => {
@@ -66,19 +69,32 @@ export function next(
         draft.visits.set(age, point.nth + 1)
     })
     const tr = ttr(s, profile, fate)
-    const events = ages.get(age)!.event
-    let event: Event['id'] | null = null
-    for (const level of events) {
-        const filtered = level.filter(([e]) => ec(e, tr.state, profile))
-        if (filtered.length < 1) continue
-        event = fate.choose(point, filtered)
-        break
+    return { point, tr }
+}
+
+export function candidates({ point, tr }: ReturnType<typeof prepareYear>, profile: ProfileState, catalog = world) {
+    const age = point.age
+    const levels = catalog.ages.get(age)?.event
+    if (!levels) throw new Error(`年龄 ${age} 没有事件池`)
+    for (const [i, level] of levels.entries()) {
+        const options = level.filter(([e]) => ec(e, tr.state, profile, catalog.events))
+        if (options.length) return { point, tr, options, layer: i + 1 }
     }
-    // 没有任何可选事件：只有强行指定还能决定
-    if (event === null) event = fate.choose(point, [])
+    return { point, tr, options: [], layer: null }
+}
+
+export function next(
+    state: GameState,
+    profile: ProfileState,
+    fate: Fate = chance,
+    catalog = world,
+): NextResult {
+    const { point, tr, options } = candidates(prepareYear(state, profile, fate), profile, catalog)
+    const age = point.age
+    const event = fate.choose(point, options)
     if (event === null)
         throw new Error('No event could be picked for age ' + age)
-    const er = etr(event, tr.state, profile)
+    const er = etr(event, tr.state, profile, catalog.events)
     const ar = atr(Ao.Trajectory, er.state, profile)
     const end = ar.state.life < 1
     return {

@@ -11,6 +11,7 @@ import { CommandDispatcher, CommandError, LiteralNode, literal as lit, argument 
 import type { CommandNode, CommandContext, ArgumentType } from './brigadier'
 import { integer, greedy, choice, talent, achievement, event, chara, UniqueName } from './arguments'
 import { functionsAtom } from '../state'
+import { inspectYear } from '@remake/core'
 import { Reserved, isValidName, compileFunction, functionArgs, signature, Syntax } from './functions'
 import { guardPages } from './guards'
 import { rank } from './pinyin'
@@ -563,6 +564,17 @@ dispatcher.register(
             .then(R<number[]>('成就', variadic(achievement())).executes(run((ctx, src) => revoke(ctx.get('成就'), src)))),
     ),
     L('event').then(
+        L('why').then(R<number>('事件', event()).executes(run((ctx, src) => {
+            const id = ctx.get<number>('事件')
+            const view = inspectYear({ state: stateOf(), profile: profileOf() })(id)
+            const percent = (p: number) => (100 * p).toFixed(2) + '%'
+            const when = view.actualAge === view.age ? view.age + ' 岁' : '实际 ' + view.actualAge + ' 岁 · 修正 ' + view.age + ' 岁'
+            src.print(when + ' · 自然分布' + (view.exact ? '' : '（抽样）') + ' · #' + id)
+            src.print('主事件 ' + percent(view.main) + ' · 分支带入 ' + percent(view.viaBranch))
+            for (const reason of view.reasons) src.print(reason)
+            for (const o of view.outcomes) if (o.chain.length > 1) src.print(o.chain.join(' → '))
+            if (view.empty) src.print('无可选事件 ' + percent(view.empty), 'warn')
+        }))),
         L('search').then(
             R<string>('关键词', greedy()).executes(
                 run((ctx, src) =>

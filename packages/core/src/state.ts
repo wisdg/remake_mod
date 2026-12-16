@@ -38,6 +38,13 @@ export interface GameState {
     visits: Map<number, number> // 本局各年龄到达过几次（时光倒流会让同一年龄重复到达）
 }
 
+/** 出生时记作实际 0 岁。每次年度推进记一次到访，重复经过同一年龄也计入。 */
+export function actualAge(state: GameState) {
+    let age = -1
+    for (const count of state.visits.values()) age += count
+    return age
+}
+
 /** 持久化存储的数据 */
 export interface ProfileState {
     times: number // 游戏次数

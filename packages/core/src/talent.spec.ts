@@ -1,7 +1,8 @@
 import { expect, test, describe } from 'bun:test'
 import type { ProfileState } from './state'
 import type { PullOptions } from './talent'
-import { pull, exclude, additionalPoints, replacement } from './talent'
+import { createState, propsEffect } from './state'
+import { trigger, pull, exclude, additionalPoints, replacement } from './talent'
 import { talents } from '@remake/data'
 import { produce } from 'immer'
 import { enableMapSet } from 'immer'
@@ -27,6 +28,15 @@ describe('Talent', () => {
             additions: {},
         },
     } as PullOptions
+
+    test('多次触发的天赋只在达到声明上限后停用', () => {
+        const init = createState({ intelligence: 5, strength: 5, money: 5, charm: 5, spirit: 5 }, [1105])
+        const first = trigger({ ...init, props: propsEffect(init.props, { age: 21 }) }, profile)
+        const second = trigger({ ...first.state, props: propsEffect(first.state.props, { age: 10 }) }, profile)
+        expect(first.triggers).toEqual([1105])
+        expect(second.triggers).toEqual([1105])
+        expect(trigger(second.state, profile).triggers).toEqual([])
+    })
 
     test('pull external', () => {
         const p = produce(profile, draft => {

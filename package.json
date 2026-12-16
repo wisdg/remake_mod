@@ -14,6 +14,8 @@
     "build:compress": "pnpm --filter @remake/data build:compress",
     "preview": "pnpm --filter @remake/web preview",
     "start": "pnpm --filter @syaroio/remake start",
+    "typecheck": "pnpm -r --filter \"./apps/*\" --filter \"./packages/*\" exec tsc --noEmit",
+    "check": "pnpm build:data && pnpm typecheck && pnpm test:data && pnpm test:condition && pnpm test:core && pnpm test:hooks && pnpm test:web run",
     "lint": "bunx --bun eslint",
     "lint:console": "pnpm --filter @syaroio/remake lint",
     "lint:web": "pnpm --filter @remake/web lint",

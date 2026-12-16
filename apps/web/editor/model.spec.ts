@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import { foresee, inspectYear, next, start } from '@remake/core'
+import saved from '../../../packages/data/event-edits.json'
 import { addExclusion, audit } from './audit'
 import { verify } from './checks'
 import { encode, expression, original, placements, update, validate, type Edits } from './model'
 import { sample } from './scenes'
 
 describe('编辑事件', () => {
+    test('仓库中的事件改动通过和工坊保存时相同的检查', () => {
+        validate(saved as Edits)
+    })
     test('原版每条条件经组合编辑器重新编码后，判断树不变', () => {
         const rules = new Set<string>()
         const edits: Edits = {}

@@ -1,37 +1,84 @@
 name: Build and Deploy
 on:
   push:
-    branches: [main]
+    branches-ignore: [gh-pages]
+  pull_request:
+
 permissions:
-  contents: write
+  contents: read
+
 jobs:
-  build-and-deploy:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🛎️ Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 🛠️ Install Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26
+
+      - name: 🛠️ Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: 🛠️ Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.29.0
+
+      - name: 📦 Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: 🔎 Build data, check types and run tests
+        run: pnpm run check
+
+      - name: 🏗️ Build console and player clients
+        run: |
+          pnpm build:console
+          pnpm build:web
+          pnpm build:bili --outDir "$RUNNER_TEMP/bili"
+
+      - name: Check that player builds exclude local editing
+        run: |
+          for dir in apps/web/dist "$RUNNER_TEMP/bili"; do
+            test -f "$dir/index.html"
+            test ! -f "$dir/events.html"
+            if grep -rEl 'remake:scene|/__events|事件工坊|events\.html' "$dir"; then
+              exit 1
+            fi
+          done
+
+      - name: Archive verified website
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: website
+          path: apps/web/dist
+          if-no-files-found: error
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    permissions:
+      contents: write
     concurrency: ci-${{ github.ref }}
     runs-on: ubuntu-latest
     steps:
       - name: 🛎️ Checkout
         uses: actions/checkout@v7
 
-      - name: 🛠️ Install Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Download verified website
+        uses: actions/download-artifact@v8
         with:
-          bun-version: latest
-
-      - name: 🛠️ Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: latest
-
-      - name: 📦 Install Dependencies
-        run: pnpm install
-
-      - name: 🏗️ Build data
-        run: bun build:data
-      
-      - name: 🏗️ Build web
-        run: bun build:web
+          name: website
+          path: apps/web/dist
 
       - name: 🚀 Deploy
         uses: JamesIves/github-pages-deploy-action@v4
         with:
-          folder: apps/web/dist # The folder the action should deploy.
+          folder: apps/web/dist

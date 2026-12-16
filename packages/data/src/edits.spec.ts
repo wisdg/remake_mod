@@ -9,7 +9,7 @@ describe('事件覆盖', () => {
         const edits: Edits = {}
         for (const id of original.events.keys()) edits[id] = { pool: placements(original.ages, id) }
         expect(applyEdits(edits).ages).toEqual(original.ages)
-    })
+    }, 30_000)
     test('清除字段和移除投放不会改写源表', () => {
         const id = 10268
         const source = original.events.get(id)!

@@ -12,6 +12,7 @@ import type { CommandNode, CommandContext, ArgumentType } from './brigadier'
 import { integer, greedy, choice, talent, achievement, event, chara, UniqueName } from './arguments'
 import { functionsAtom } from '../state'
 import { inspectYear } from '@remake/core'
+import { openEvents } from '../openEvents'
 import { Reserved, isValidName, compileFunction, functionArgs, signature, Syntax } from './functions'
 import { guardPages } from './guards'
 import { rank } from './pinyin'
@@ -575,6 +576,7 @@ dispatcher.register(
             for (const o of view.outcomes) if (o.chain.length > 1) src.print(o.chain.join(' → '))
             if (view.empty) src.print('无可选事件 ' + percent(view.empty), 'warn')
         }))),
+        ...(import.meta.env.DEV ? [L('edit').then(R<number>('事件', event()).executes(run(ctx => openEvents(ctx.get('事件')))))] : []),
         L('search').then(
             R<string>('关键词', greedy()).executes(
                 run((ctx, src) =>

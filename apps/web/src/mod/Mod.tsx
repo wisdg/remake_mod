@@ -9,6 +9,7 @@ import ProphecyWindow from './prophecy/ProphecyWindow'
 import { frontFrameAtom, useWorkspace, WindowDock } from './window/Window'
 import { Size, placeFab, placeMenu } from './window/layout'
 import './Mod.css'
+import { openEvents } from './openEvents'
 
 function Toggle({ label, desc, on, flip }: { label: string; desc: string; on: boolean; flip: () => void }) {
     return (
@@ -104,6 +105,10 @@ function Fab({ unlocked }: { unlocked: boolean }) {
                     <Toggle label="预言" desc="揭示隐藏信息与随机的概率" on={prophecy} flip={() => setProphecy(!prophecy)} />
                     {prophecy && <Toggle label="命运之树" desc="逐年展开未来分支" on={treeOn} flip={() => toggleWindow(treeOn, setTree)} />}
                     <Toggle label="控制台" desc="开发调试命令行 · 可指定命运" on={consoleOn} flip={() => toggleWindow(consoleOn, setConsole)} />
+                    {import.meta.env.DEV && <li onClick={() => openEvents()}>
+                        <span className="label">事件工坊</span>
+                        <span className="desc">用当前人生试算与编辑事件 ↗</span>
+                    </li>}
                     <li
                         className="hide"
                         onClick={() => {

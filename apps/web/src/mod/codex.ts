@@ -102,13 +102,13 @@ function unwrap(n: ConditionNode): ConditionNode {
  * 解析出的条件树把运算符平铺在同一层，求值是“且”先于“或”（见 @remake/condition 的短路求值），
  * 这里按同样的优先级还原出真实的结构，并合并同类嵌套，括号信息才不会丢。
  */
-type Expr = string | { op: '&' | '|'; items: Expr[] }
+export type Expr = string | { op: '&' | '|'; items: Expr[] }
 const isAtom = (e: Expr): e is string => typeof e === 'string'
 function group(op: '&' | '|', items: Expr[]): Expr {
     const flat = items.flatMap(i => (!isAtom(i) && i.op === op ? i.items : [i]))
     return flat.length === 1 ? flat[0]! : { op, items: flat }
 }
-function toExpr(n: ConditionNode): Expr {
+export function toExpr(n: ConditionNode): Expr {
     n = unwrap(n)
     if (!Array.isArray(n)) return n
     const runs: Expr[][] = [[]]

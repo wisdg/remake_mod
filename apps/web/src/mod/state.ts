@@ -1,7 +1,7 @@
 import { atom } from 'jotai'
 import { atomWithStorage } from 'jotai/utils'
 
-/** 悬浮按钮已解锁（左上角三次右滑） */
+/** 悬浮按钮已解锁（长按左上角 3 秒） */
 export const fabAtom = atomWithStorage('remake-mod:fab', false, undefined, {
     getOnInit: true,
 })

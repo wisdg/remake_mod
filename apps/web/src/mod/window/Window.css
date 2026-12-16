@@ -11,6 +11,8 @@
     *::-webkit-scrollbar-corner { background: transparent; }
 }
 .mod-window {
+    box-sizing: border-box;
+    &[hidden] { display: none; }
     position: fixed;
     z-index: 1000;
     display: flex;
@@ -61,6 +63,7 @@
     > .body {
         flex: 1 1;
         min-height: 0;
+        container: panel / size;
         display: flex;
         flex-direction: column;
     }
@@ -70,9 +73,9 @@
     }
     /* 最小化：收成底部左侧的标题条，点击还原 */
     &.min {
-        left: 1rem;
-        bottom: 0;
-        width: 14rem;
+        position: relative;
+        flex: none;
+        width: max(14rem, 200px);
         > .titlebar {
             cursor: pointer;
             border-bottom: none;
@@ -95,4 +98,51 @@
         &.nw { top: -0.25rem; left: -0.25rem; cursor: nwse-resize; }
         &.se { bottom: -0.25rem; right: -0.25rem; cursor: nwse-resize; }
     }
+}
+
+.mod-dock {
+    position: fixed;
+    z-index: 2000;
+    transform: translateY(-100%);
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    pointer-events: none;
+    > .mod-window { pointer-events: auto; }
+}
+.mod-window > .titlebar { font-size: max(14px, 1rem); }
+@media (any-pointer: coarse) {
+    .mod-window {
+        > .titlebar {
+            height: 44px;
+            > .buttons > button {
+                width: 44px;
+                svg { width: 14px; height: 14px; }
+            }
+        }
+        &.min > .titlebar { touch-action: pan-x; }
+        > .resize {
+            &.n, &.s { height: 16px; left: 16px; right: 16px; }
+            &.e, &.w { width: 16px; top: 16px; bottom: 16px; }
+            &.ne, &.nw, &.se, &.sw { width: 26px; height: 26px; }
+            &.n, &.ne, &.nw { top: -12px; }
+            &.s, &.se, &.sw { bottom: -12px; }
+            &.w, &.nw, &.sw { left: -12px; }
+            &.e, &.ne, &.se { right: -12px; }
+            &.se::after {
+                content: '';
+                position: absolute;
+                width: 10px;
+                height: 10px;
+                background: var(--base-text-color);
+                clip-path: polygon(100% 0, 100% 100%, 0 100%);
+                opacity: 0.45;
+            }
+        }
+    }
+}
+
+body:has(.mod-fab.pinned) section.mod-window:not([hidden]) > .titlebar {
+    min-height: 44px;
+    padding-left: 48px;
 }

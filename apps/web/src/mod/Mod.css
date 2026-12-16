@@ -1,6 +1,6 @@
 button.mod-fab {
     position: fixed;
-    z-index: 1001;
+    z-index: 2001;
     padding: 0;
     border-radius: 50%;
     font-size: 1.4rem;
@@ -13,8 +13,12 @@ button.mod-fab {
 }
 ul.mod-menu {
     position: fixed;
-    z-index: 1001;
-    width: 16rem;
+    z-index: 2001;
+    width: max(16rem, 254px);
+    box-sizing: border-box;
+    overflow: auto;
+    margin: 0;
+    font-size: max(14px, 1rem);
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
@@ -24,6 +28,7 @@ ul.mod-menu {
     box-shadow: 0 0.5rem 1.5rem var(--base-shadow);
     user-select: none;
     > li {
+        min-height: 38px;
         display: grid;
         grid-template-columns: 1fr auto;
         grid-template-rows: auto auto;
@@ -32,7 +37,7 @@ ul.mod-menu {
         border: 0.0625rem solid var(--base-text-color);
         cursor: pointer;
         > .label { font-weight: bold; }
-        > .desc { grid-row: 2; font-size: 0.75rem; opacity: 0.7; }
+        > .desc { grid-row: 2; font-size: max(12px, 0.75rem); opacity: 0.7; }
         > .switch { grid-row: 1 / 3; grid-column: 2; font-weight: bold; }
         &.on {
             border-color: var(--color-primary);
@@ -40,9 +45,55 @@ ul.mod-menu {
         }
         &.hide {
             display: block;
-            font-size: 0.75rem;
+            font-size: max(12px, 0.75rem);
             opacity: 0.7;
             border-style: dashed;
         }
     }
 }
+.mod-holding, .mod-holding * {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+.mod-hold {
+    position: fixed;
+    z-index: 2003;
+    pointer-events: none;
+    width: 120px;
+    height: 120px;
+    transform: translate(-50%, -50%);
+    color: var(--color-primary);
+    stroke: currentColor;
+    fill: none;
+    filter: drop-shadow(0 0 3px var(--base-background-color));
+    animation: mod-appear 2.6s 0.4s both;
+    circle {
+        stroke-width: 3;
+        stroke-dasharray: 1;
+        transform: rotate(-90deg);
+        animation: mod-progress 2.6s 0.4s linear both;
+    }
+    rect { animation: mod-turn 2.6s 0.4s ease-in both; }
+    rect + rect { animation-direction: reverse; }
+    path { fill: currentColor; }
+}
+@keyframes mod-progress { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes mod-turn { from { transform: rotate(45deg); } to { transform: rotate(315deg); } }
+@keyframes mod-appear { from { opacity: 0; } 25% { opacity: 0.65; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+    .mod-fab.unlocked::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border: 2px solid var(--color-primary);
+        border-radius: 50%;
+        animation: mod-ripple 450ms ease-out forwards;
+        pointer-events: none;
+    }
+}
+@keyframes mod-ripple { to { transform: scale(2.5); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+    .mod-hold rect { animation: none; transform: rotate(45deg); }
+}
+button.mod-fab.pinned { transform: scale(0.8); }

@@ -159,7 +159,7 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
     return (
         <div className="cmd">
             {open ? (
-                <ul className="suggestions font-mono" ref={listRef} style={{ left: `min(${Math.max(0, anchor)}px, max(0px, calc(100% - 22rem)))` }}>
+                <ul className="suggestions font-mono" ref={listRef} style={{ left: `min(${Math.max(0, anchor)}px, max(0px, calc(100% - 36rem)))` }}>
                     {suggestions.map((s, i) => (
                         <li
                             key={i}

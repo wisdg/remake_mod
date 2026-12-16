@@ -1,66 +1,67 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
-/** 起点必须落在左上角区域 */
-const Zone = { x: 64, y: 160 }
-/** 一次有效右滑：水平位移足够、足够水平、足够快 */
-const MinDx = 60
-const MaxSlope = 0.6
-const MaxDuration = 800
-/** 连续三次，相邻两次间隔不超过 */
-const Required = 3
-const MaxGap = 1500
+const Hold = 3000
+const Tolerance = 20
 
-/** 监听左上角三次从左向右滑动，触发 onUnlock */
-export function useUnlockGesture(onUnlock: () => void) {
+/** 在捕获阶段观察长按，普通点击和滚动仍交给下方的游戏。 */
+export function useUnlockGesture(enabled: boolean, unlock: () => void) {
+    const [point, setPoint] = useState<{ x: number; y: number } | null>(null)
     useEffect(() => {
-        let start: { x: number; y: number; t: number } | null = null
-        let count = 0
-        let last = 0
-        const begin = (x: number, y: number) => {
-            start = x <= Zone.x && y <= Zone.y ? { x, y, t: Date.now() } : null
-        }
-        const finish = (x: number, y: number) => {
+        if (!enabled) return
+        let start: PointerEvent | null = null
+        let timer: number
+        const reset = () => {
             if (!start) return
-            const now = Date.now()
-            const dx = x - start.x
-            const dy = Math.abs(y - start.y)
-            const ok =
-                dx >= MinDx &&
-                dy <= dx * MaxSlope &&
-                now - start.t <= MaxDuration
+            clearTimeout(timer)
             start = null
-            if (!ok) return
-            count = now - last <= MaxGap ? count + 1 : 1
-            last = now
-            if (count < Required) return
-            count = 0
-            onUnlock()
+            document.documentElement.classList.remove('mod-holding')
+            setPoint(null)
         }
-        // 触摸用 touch 事件：浏览器接管手势时 pointer 事件会被 cancel，touchend 不会丢
-        const ts = (e: TouchEvent) => {
-            const t = e.changedTouches[0]
-            if (t) begin(t.clientX, t.clientY)
+        const begin = (e: PointerEvent) => {
+            if (start) return reset()
+            if (!e.isPrimary || e.button !== 0 || e.clientX > 96 || e.clientY > 160) return
+            start = e
+            document.documentElement.classList.add('mod-holding')
+            setPoint({ x: Math.max(64, e.clientX), y: Math.max(64, e.clientY) })
+            timer = window.setTimeout(() => {
+                reset()
+                // 解锁后组件会重渲染，仍要吞掉抬手产生的 click，直到下一次按下。
+                const clear = () => {
+                    window.removeEventListener('click', swallow, true)
+                    window.removeEventListener('pointerdown', clear, true)
+                }
+                const swallow = (event: MouseEvent) => {
+                    if (!event.detail) return
+                    event.preventDefault()
+                    event.stopImmediatePropagation()
+                    clear()
+                }
+                window.addEventListener('click', swallow, true)
+                window.addEventListener('pointerdown', clear, true)
+                unlock()
+            }, Hold)
         }
-        const te = (e: TouchEvent) => {
-            const t = e.changedTouches[0]
-            if (t) finish(t.clientX, t.clientY)
+        const move = (e: PointerEvent) => {
+            if (start && e.pointerId === start.pointerId &&
+                Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) > Tolerance) reset()
         }
-        const pd = (e: PointerEvent) => {
-            if (e.pointerType !== 'touch') begin(e.clientX, e.clientY)
+        const suppress = (e: Event) => {
+            if (start) e.preventDefault()
         }
-        const pu = (e: PointerEvent) => {
-            if (e.pointerType !== 'touch') finish(e.clientX, e.clientY)
-        }
-        const opt = { capture: true, passive: true }
-        window.addEventListener('touchstart', ts, opt)
-        window.addEventListener('touchend', te, opt)
-        window.addEventListener('pointerdown', pd, opt)
-        window.addEventListener('pointerup', pu, opt)
+        const controller = new AbortController()
+        const options = { capture: true, signal: controller.signal }
+        window.addEventListener('pointerdown', begin, options)
+        window.addEventListener('pointermove', move, options)
+        window.addEventListener('pointerup', reset, options)
+        window.addEventListener('pointercancel', reset, options)
+        window.addEventListener('contextmenu', suppress, options)
+        window.addEventListener('selectstart', suppress, options)
+        window.addEventListener('blur', reset, { signal: controller.signal })
+        document.addEventListener('visibilitychange', reset, options)
         return () => {
-            window.removeEventListener('touchstart', ts, opt)
-            window.removeEventListener('touchend', te, opt)
-            window.removeEventListener('pointerdown', pd, opt)
-            window.removeEventListener('pointerup', pu, opt)
+            controller.abort()
+            reset()
         }
-    }, [onUnlock])
+    }, [enabled, unlock])
+    return point
 }

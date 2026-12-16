@@ -88,7 +88,7 @@ export function FunctionEditor({ name }: { name: string }) {
         const x = (gutter.current?.offsetWidth ?? 0) + parseFloat(style.paddingLeft) + g.measureText(value.slice(lineStart, c.from)).width - el.scrollLeft
         const y = parseFloat(style.paddingTop) + (row + 1) * lineHeight - el.scrollTop
         setNavigated(false)
-        setPopup({ ...c, sel: 0, x, y, flip: y + Math.min(c.items.length * 22, 256) + 8 > el.clientHeight })
+        setPopup({ ...c, sel: 0, x, y, flip: y > el.clientHeight / 2 && y + Math.min(c.items.length * 36, 256) + 8 > el.clientHeight })
     }
     const accept = (i: number) => {
         if (!popup) return
@@ -180,7 +180,7 @@ export function FunctionEditor({ name }: { name: string }) {
                     <textarea
                         ref={area}
                         className="font-mono"
-                        autoFocus
+                        autoFocus={matchMedia('(pointer: fine)').matches}
                         spellCheck={false}
                         wrap="off"
                         value={text}
@@ -208,7 +208,13 @@ export function FunctionEditor({ name }: { name: string }) {
                         <ul
                             ref={listRef}
                             className={`suggestions font-mono ${popup.flip ? 'flip' : ''}`}
-                            style={{ left: popup.x, top: popup.y }}
+                            style={{
+                                left: `clamp(0px, ${popup.x}px, 100% - 36rem)`,
+                                top: popup.y,
+                                maxHeight: popup.flip
+                                    ? `min(16rem, ${popup.y}px - 1.5em)`
+                                    : `min(16rem, 100% - ${popup.y}px)`,
+                            }}
                         >
                             {popup.items.map((it, i) => (
                                 <li

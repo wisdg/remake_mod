@@ -12,7 +12,7 @@ import './Prophecy.css'
 
 const defaults = (): Geometry => {
     const w = Math.min(560, window.innerWidth - 32)
-    const h = Math.min(620, window.innerHeight - 120)
+    const h = Math.min(620, window.innerHeight * (window.innerWidth < 480 ? 0.6 : 1), window.innerHeight - 120)
     return { x: window.innerWidth - w - 16, y: 64, w, h, mode: 'normal' }
 }
 

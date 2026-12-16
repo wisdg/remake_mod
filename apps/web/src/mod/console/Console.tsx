@@ -52,7 +52,10 @@ export function Console() {
         const el = outRef.current
         if (el && stick.current) el.scrollTop = el.scrollHeight
     }, [lines])
-    useLayoutEffect(() => inputRef.current?.focus(), [])
+    const focus = () => {
+        if (matchMedia('(pointer: fine)').matches) inputRef.current?.focus()
+    }
+    useLayoutEffect(focus, [])
 
     const submit = (line: string) => {
         setHistory(h => (h[0] === line ? h : [line, ...h].slice(0, 100)))
@@ -71,7 +74,7 @@ export function Console() {
             title="控制台"
             defaults={defaults}
             onClose={() => setOpen(false)}
-            onModeChange={mode => mode !== 'min' && requestAnimationFrame(() => inputRef.current?.focus())}
+            onModeChange={mode => mode !== 'min' && requestAnimationFrame(focus)}
         >
             <div className="mod-console">
                 <div

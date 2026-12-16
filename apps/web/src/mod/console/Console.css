@@ -3,7 +3,7 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    font-size: 0.85rem;
+    font-size: max(14px, 0.85rem);
     .graded { color: var(--grade-color); }
     .dim { opacity: 0.55; }
     > .output {
@@ -48,7 +48,7 @@
             /* 让候选文本与输入中的文本左对齐（抵消条目内边距与边框） */
             margin-left: calc(-0.5rem - 0.0625rem);
             max-width: min(100%, 36rem);
-            max-height: min(16rem, 60vh);
+            max-height: min(16rem, 60cqh);
             overflow-y: auto;
             background: var(--base-background-color);
             border: 0.0625rem solid var(--base-text-color);
@@ -82,15 +82,15 @@
             > .editor {
                 position: relative;
                 flex: 1 1;
-                height: 1.75rem;
-                font-size: 1rem;
+                height: max(28px, 1.75rem);
+                font-size: max(16px, 1rem);
                 > .highlight, > input {
                     position: absolute;
                     inset: 0;
                     font: inherit;
                     font-size: inherit;
                     letter-spacing: normal;
-                    line-height: 1.75rem;
+                    line-height: max(28px, 1.75rem);
                     padding: 0;
                     margin: 0;
                     white-space: pre;
@@ -123,4 +123,16 @@
             }
         }
     }
+}
+
+@container panel (width < 420px) {
+    .mod-console > .cmd > .suggestions {
+        margin-left: 0;
+        width: 100%;
+        box-sizing: border-box;
+    }
+}
+@media (any-pointer: coarse) {
+    .mod-console > .cmd > .suggestions > li { padding-block: 8px; }
+    .mod-console > .cmd > .field { min-height: 40px; }
 }

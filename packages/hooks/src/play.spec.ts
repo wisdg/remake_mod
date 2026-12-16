@@ -53,6 +53,21 @@ describe('时间线', () => {
 })
 
 describe('改写过去', () => {
+    test('提前结束导致另一个指定没有到达，完整保留原局', () => {
+        const store = fresh()
+        years(store, 2)
+        const state = store.get(gameStateAtom)
+        const logs = store.get(logsAtom)
+        const history = store.get(fateHistoryAtom)
+        const chapters = store.get(chronicleAtom)
+        store.set(destinyAtom, new Map([[at(0), new Force(10000)], [at(1), new Force(10002)]]))
+        expect(store.set(rewriteAtom)?.unreached).toEqual([at(1)])
+        expect(store.get(gameStateAtom)).toBe(state)
+        expect(store.get(logsAtom)).toBe(logs)
+        expect(store.get(fateHistoryAtom)).toBe(history)
+        expect(store.get(chronicleAtom)).toBe(chapters)
+    })
+
     test('对已发生的年份作出不同的指定：回到那一年，按指定重走回原来的年数', () => {
         const store = fresh()
         years(store, 5)

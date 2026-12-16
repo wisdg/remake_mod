@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { atom, useSetAtom, useAtomValue, useAtom } from 'jotai'
 import { useConfig, useProfile, useTalentReset, useAllocReset } from '.'
-import { configAtom, profileAtom, replacedAtom, pickedAtom, baseAllocAtom, allocAtom, charaPickedAtom, charaPulledAtom } from '.'
+import { configAtom, profileAtom, replacedAtom, pickedAtom, finalAllocAtom, charaPickedAtom, charaPulledAtom } from '.'
 import { RESET } from 'jotai/utils'
 import { start, next, nextEventPoint, summary, end, pick, pointKey, unforce } from '@remake/core'
 import type { GameState, Properties, NextResult } from '@remake/core'
@@ -27,6 +27,11 @@ export enum Mode {
 }
 
 export type Log = Omit<NextResult, 'state'> & {
+    /** 即时插入的记录不推进日历。日志序号与年度不同才设置。 */
+    turn?: number
+    /** 年龄发生修正时记录结算值。即时事件的 age 沿用原有结算值，另记插入时的年龄。 */
+    ageAfter?: number
+    insertedAt?: number
     props: Omit<Properties, 'age'>
 }
 
@@ -50,6 +55,7 @@ export const realizeAtom = atom(null, (get, set, realized: Realized[], mode: 'ap
 
 /** 某一年开始前的快照：时间线的“存档点”，用于回到过去 */
 export interface Chapter {
+    logIndex: number
     state: GameState
     /** 这一年之前已发生的随机选择数（fateHistory 的长度） */
     history: number
@@ -67,7 +73,10 @@ export const yearAtom = atom(null, (get, set) => {
     const profile = get(profileAtom)
     if (!profile) throw new Error('Profile is not loaded')
     const done = live(state, profile, get(destinyAtom))
-    set(chronicleAtom, [...get(chronicleAtom), { state, history: get(fateHistoryAtom).length }])
+    const chapters = get(chronicleAtom)
+    const logIndex = get(logsAtom).length
+    if (logIndex !== chapters.length) done.log.turn = chapters.length
+    set(chronicleAtom, [...chapters, { state, history: get(fateHistoryAtom).length, logIndex }])
     set(gameStateAtom, done.state)
     set(logsAtom, [...get(logsAtom), done.log])
     set(realizeAtom, done.realized)
@@ -80,15 +89,7 @@ export const startAtom = atom(null, (get, set) => {
     const profile = get(profileAtom)
     const replaced = get(replacedAtom)
     if (!config || !profile || !replaced) throw new Error('Cannot start: config, profile or talents are missing.')
-    const base = get(baseAllocAtom)
-    const alloc = get(allocAtom)
-    const final = {
-        charm: base.charm + alloc.charm,
-        intelligence: base.intelligence + alloc.intelligence,
-        strength: base.strength + alloc.strength,
-        money: base.money + alloc.money,
-        spirit: config.spirit,
-    }
+    const final = { ...get(finalAllocAtom), spirit: config.spirit }
     const result = start(profile, final, replaced.talents.talents)
     set(gameStateAtom, result.state)
     set(logsAtom, [])
@@ -102,7 +103,7 @@ export const rewindAtom = atom(null, (get, set, turn: number) => {
     const chapter = get(chronicleAtom)[turn]
     if (!chapter) throw new Error(`No such year: ${turn}`)
     set(gameStateAtom, chapter.state)
-    set(logsAtom, get(logsAtom).slice(0, turn))
+    set(logsAtom, get(logsAtom).slice(0, chapter.logIndex))
     set(fateHistoryAtom, get(fateHistoryAtom).slice(0, chapter.history))
     set(chronicleAtom, get(chronicleAtom).slice(0, turn))
 })
@@ -127,6 +128,8 @@ export interface Rewrite {
     replayed: number
     /** 改写后仍未按指定发生的点（指定不在可选范围内） */
     missed: string[]
+    /** 新路径没有到达的目标。未命中或未到达时都保留原局。 */
+    unreached?: string[]
 }
 /**
  * 改写过去：对已发生的随机点作出不同的指定时，回到它发生之前，按指定重新走过这段人生，
@@ -147,22 +150,49 @@ export const rewriteAtom = atom(null, (get, set): Rewrite | null => {
         if (to === null || at === 'pick' || (to !== 'pick' && at < to)) to = at
     }
     if (to === null) return null
-    const years = get(logsAtom).length
-    if (to === 'pick') {
-        const picked = get(pickedAtom)
-        const opened = openBoxes(picked, pins)
-        set(replacedAtom, opened.result)
-        set(realizeAtom, opened.realized, 'replace')
-        set(chronicleAtom, [])
-        set(startAtom)
-    } else set(rewindAtom, to)
+    // 在局部副本上重走。越界、无候选或目标落空时，不暴露半段新人生。
+    const profile = get(profileAtom)
+    if (!profile) throw new Error('Profile is not loaded')
+    const checkpoint = to === 'pick' ? null : chronicle[to]!
+    const chapters = chronicle.slice(0, to === 'pick' ? 0 : to)
+    const logs = get(logsAtom).slice(0, checkpoint?.logIndex ?? 0)
+    const choices = history.slice(0, checkpoint?.history ?? 0)
+    let remaining = pins
+    let state: GameState | null
+    let opened: ReturnType<typeof openBoxes> | undefined
+    if (checkpoint) state = checkpoint.state
+    else {
+        const config = get(configAtom)
+        if (!config) throw new Error('Game config is not set')
+        opened = openBoxes(get(pickedAtom), pins)
+        remaining = fulfil(pins, opened.realized)
+        choices.push(...opened.realized)
+        // 在分配页重新开盒时还没有年初状态，也不能代替玩家提交分配。
+        state = get(gameStateAtom) && start(profile, { ...get(finalAllocAtom), spirit: config.spirit }, opened.result.talents.talents).state
+    }
     let replayed = 0
-    while ((get(gameStateAtom)?.life ?? 0) > 0 && get(logsAtom).length < years) {
-        set(yearAtom)
+    while (state && state.life > 0 && chapters.length < chronicle.length) {
+        const done = live(state, profile, remaining)
+        if (logs.length !== chapters.length) done.log.turn = chapters.length
+        chapters.push({ state, history: choices.length, logIndex: logs.length })
+        logs.push(done.log)
+        choices.push(...done.realized)
+        remaining = fulfil(remaining, done.realized)
+        state = done.state
         replayed++
     }
-    // 回到过去后新走的路径里，指定若仍在则说明没能生效
-    const missed = redo.filter(k => get(destinyAtom).has(k))
+    const actual = new Map(choices.map(c => [c.key, c.value]))
+    const missed = redo.filter(k => actual.has(k) && actual.get(k) !== unforce(pins.get(k)))
+    const unreached = redo.filter(k => !actual.has(k))
+    if (unreached.length) return { to, replayed, missed, unreached }
+    if (missed.length) return { to, replayed, missed }
+    if (opened) set(replacedAtom, opened.result)
+    set(gameStateAtom, state)
+    set(logsAtom, logs)
+    set(chronicleAtom, chapters)
+    set(fateHistoryAtom, choices)
+    set(destinyAtom, remaining)
+    if (state && (opened || get(stepAtom) === Step.Summary)) set(stepAtom, Step.Play)
     return { to, replayed, missed }
 })
 
@@ -268,6 +298,7 @@ export function live(state: GameState, profile: ProfileState, destiny: ReadonlyM
     const { state: s, ...rest } = result
     const { age, ...props } = s.props.current
     const log: Log = { ...rest, props }
+    if (age !== rest.age) log.ageAfter = age
     return { state: s, log, achievements: rest.achievements, realized }
 }
 

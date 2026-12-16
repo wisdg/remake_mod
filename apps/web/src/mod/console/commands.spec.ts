@@ -429,13 +429,64 @@ describe('destiny：过去与未来', () => {
     const start = (years: number) => {
         for (let tries = 0; tries < 50; tries++) {
             reset()
-            run('pick add 魔法棒', 'goto alloc', 'alloc random', 'alloc start', `life next ${years}`)
+            run('pick add 魔法棒', 'goto alloc', 'alloc random', 'alloc start')
+            if (years) run(`life next ${years}`)
             expect(errors()).toEqual([])
             if (store.get(hooks.logsAtom).length === years && store.get(hooks.gameStateAtom)!.life > 0) return
         }
         throw new Error('无法活满')
     }
     const eventName = (id: number) => events.get(id)!.event
+
+    test('在分配页改写盲盒，保留分配页面和未开始状态', () => {
+        run('pick add 1145', 'destiny replace 1145 1138', 'goto alloc', 'destiny replace 1145 1133')
+        expect(errors()).toEqual([])
+        expect(store.get(hooks.stepAtom)).toBe(Step.Alloc)
+        expect(store.get(hooks.gameStateAtom)).toBeNull()
+        expect(store.get(hooks.replacedAtom)?.talents.talents.has(1133)).toBe(true)
+        expect(store.get(hooks.destinyAtom).size).toBe(0)
+    })
+
+    test('插入即时事件不计年，回退保留目标年开始前的插入记录', () => {
+        start(0)
+        run('life event 10069', 'destiny force next 10002', 'life next', 'life event 11451', 'eval years')
+        expect(said().at(-1)).toBe('1')
+        expect(store.get(hooks.logsAtom)).toHaveLength(3)
+        run('destiny force next 10001', 'life next', 'destiny force event 1 10002')
+        expect(store.get(hooks.logsAtom)).toHaveLength(4)
+        run('life rewind', 'eval years')
+        expect(said().at(-1)).toBe('1')
+        expect(store.get(hooks.logsAtom)).toHaveLength(3)
+        expect(store.get(hooks.gameStateAtom)!.events.has(11451)).toBe(true)
+        run('life rewind')
+        expect(store.get(hooks.logsAtom)).toHaveLength(1)
+        expect(store.get(hooks.gameStateAtom)!.events.has(11451)).toBe(false)
+        expect(errors()).toEqual([])
+    })
+
+    test('改写中途遇到无效年龄时原局不变', () => {
+        start(0)
+        run('destiny force next 10001', 'life next', 'destiny force next 10002', 'life next')
+        const timeline = () => [store.get(hooks.logsAtom), store.get(hooks.chronicleAtom), store.get(hooks.gameStateAtom),
+            store.get(hooks.fateHistoryAtom), store.get(hooks.destinyAtom)]
+        const old = timeline()
+        run('destiny force event 0 11468')
+        expect(errors()).toHaveLength(1)
+        timeline().forEach((value, i) => expect(value).toBe(old[i]))
+    })
+
+    test('普通指定实际未命中时报告原因，改写不覆盖原局', () => {
+        start(0)
+        run('life talent add 2036', 'destiny next 10001', 'life next')
+        expect(said().some(x => x.includes('指定未命中'))).toBe(true)
+        const before = store.get(hooks.logsAtom)
+        out = []
+        run('destiny event 0 10001')
+        expect(said().some(x => x.includes('已保留原局'))).toBe(true)
+        expect(said().some(x => x.includes('已改写过去'))).toBe(false)
+        expect(store.get(hooks.logsAtom)).toBe(before)
+        expect(store.get(hooks.destinyAtom).size).toBe(0)
+    })
 
     test('未来：指定下一年，届时生效并清除', () => {
         start(2)

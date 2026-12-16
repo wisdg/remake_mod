@@ -19,7 +19,7 @@ import type { Value, Host, Env, Program } from './script'
 
 const store = getDefaultStore()
 const { stepAtom, modeAtom, destinyAtom, profileAtom, configAtom } = hooks
-const { gameStateAtom, logsAtom, summaryAtom, pickedAtom } = hooks
+const { gameStateAtom, logsAtom, summaryAtom, pickedAtom, chronicleAtom } = hooks
 const { replacedAtom, uniqueAtom, realizeAtom, yearAtom, rewriteAtom, rewindAtom, startAtom } = hooks
 const { charaPulledAtom, charaPickedAtom, pullCharaAtom, generateUniqueAtom, submitCharaAtom } = hooks
 const { allocAtom, baseAllocAtom, finalAllocAtom, leftPointsAtom, setAllocAtom, forceAllocAtom, randomAllocAtom, clearAllocAtom } = hooks
@@ -236,9 +236,13 @@ function lifeNext(years: number, src: Source) {
     if (s.life <= 0) fail('人生已结束')
     try {
         for (let i = 0; i < years && s.life > 0; i++) {
+            const pins = store.get(destinyAtom)
             const r = store.set(yearAtom)
             s = r.state
             printYear(r.log, src)
+            for (const { key, value } of r.realized)
+                if (pins.has(key) && unforce(pins.get(key)) !== value)
+                    src.print(`指定未命中 ${key}，实际结果 ${value}`, 'warn')
         }
     } finally {
         if (s.life <= 0) src.print('人生已结束：页面点“人生总结”或 goto summary', 'ok')
@@ -248,12 +252,12 @@ function lifeNext(years: number, src: Source) {
 /** 回到前 years 年之前（时间线上的存档点） */
 function lifeRewind(years: number, src: Source) {
     stateOf()
-    const done = store.get(logsAtom).length
+    const done = store.get(chronicleAtom).length
     if (years > done) fail(`只活过 ${done} 年，不能回到 ${years} 年前`)
     store.set(rewindAtom, done - years)
     if (store.get(stepAtom) === Step.Summary) store.set(stepAtom, Step.Play)
     const age = stateOf().props.current.age
-    src.print(`已回到 ${years} 年前：${age} 岁，已活 ${store.get(logsAtom).length} 年；之后的经历已抹去`, 'ok')
+    src.print(`已回到 ${years} 年前：${age} 岁，已活 ${store.get(chronicleAtom).length} 年；之后的经历已抹去`, 'ok')
 }
 
 /** 属性分配页：点数用完后开始新人生（等同页面上的“开始新人生”） */
@@ -708,7 +712,10 @@ dispatcher.register(
                         const r = triggerEvent(ctx.get('事件'), s, profileOf())
                         setState(r.state)
                         const { age, ...props } = r.state.props.current
-                        store.set(logsAtom, logs => [...logs, { age, events: r.triggers, talents: [], achievements: [], end: r.state.life < 1, props }])
+                        store.set(logsAtom, logs => [...logs, {
+                            age, insertedAt: s.props.current.age, turn: Math.max(0, store.get(chronicleAtom).length - 1),
+                            events: r.triggers, talents: [], achievements: [], end: r.state.life < 1, props,
+                        }])
                         src.print(line('触发 ', join(r.triggers.map(E), ' → ')), 'ok')
                     }),
                 ),
@@ -878,12 +885,17 @@ function destine(point: Point, value: unknown, src: Source, force = false) {
         const tail = force ? '（强行：无视条件，届时必定发生）' : '（若届时不在可选范围内则不生效）'
         return src.print(line(force ? '已强行指定 ' : '已指定 ', pointText(point, value), tail), 'ok')
     }
-    if (store.get(stepAtom) === Step.Summary && (store.get(gameStateAtom)?.life ?? 0) > 0) store.set(stepAtom, Step.Play)
+    if (r.missed.length || r.unreached?.length) {
+        store.set(destinyAtom, before)
+        if (r.missed.length) src.print(`指定未命中，已保留原局（${r.missed.join('、')}）`, 'warn')
+        if (r.unreached?.length) src.print(`新路径未到达指定位置，已保留原局（${r.unreached.join('、')}）`, 'warn')
+        return
+    }
     const logs = store.get(logsAtom)
-    const where = r.to === 'pick' ? '开盲盒前' : `第 ${r.to + 1} 年（${logs[r.to]?.age ?? '?'} 岁）之前`
+    const offset = r.to === 'pick' ? 0 : store.get(chronicleAtom)[r.to]!.logIndex
+    const where = r.to === 'pick' ? '开盲盒前' : `第 ${r.to + 1} 年（${logs[offset]?.age ?? '?'} 岁）之前`
     src.print(line('已改写过去：回到', where, '，按指定重新经历了 ', `${r.replayed} 年`, '：', pointText(point, value)), 'ok')
-    if (typeof r.to === 'number') for (const log of logs.slice(r.to)) printYear(log, src)
-    if (r.missed.length) src.print('指定不在当时的可选范围内，未能生效；用 destiny force 可强行', 'warn')
+    if (typeof r.to === 'number') for (const log of logs.slice(offset)) printYear(log, src)
     if ((store.get(gameStateAtom)?.life ?? 1) <= 0) src.print('改写后的人生已在此之前结束', 'warn')
 }
 
@@ -1066,8 +1078,8 @@ export const hostVars: Record<string, () => Value> = {
     家境: attrVar('money'),
     spirit: attrVar('spirit'),
     快乐: attrVar('spirit'),
-    years: () => store.get(logsAtom).length,
-    已活年数: () => store.get(logsAtom).length,
+    years: () => store.get(chronicleAtom).length,
+    已活年数: () => store.get(chronicleAtom).length,
     page: () => store.get(stepAtom),
     页面: () => store.get(stepAtom),
     left: () => store.get(leftPointsAtom).left,

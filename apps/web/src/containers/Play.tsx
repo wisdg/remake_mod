@@ -185,7 +185,7 @@ export function Play() {
                 ref={logRef}
             >
                 {logs.map((log, index) => (
-                    <Log key={index} log={log} index={index} />
+                    <Log key={index} log={log} index={log.turn ?? index} />
                 ))}
             </ul>
             <div className="controls">

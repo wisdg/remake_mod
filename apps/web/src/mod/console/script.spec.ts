@@ -120,10 +120,22 @@ describe('语句', () => {
         expect(run(src, { args: { 名字: '小明', 年数: 9 } })).toEqual(['say 小明:9'])
         expect(() => run(src)).toThrow('缺少参数 名字')
         expect(() => run(src, { args: { 名字: 'x', 别的: 1 } })).toThrow('没有参数 别的（可用：年数、名字）')
-        expect(parseProgram(src).params).toEqual([
-            { name: '年数', required: false },
-            { name: '名字', required: true },
+        expect(parseProgram(src).params).toMatchObject([
+            { name: '年数', defaultText: '3', line: 1 },
+            { name: '名字', def: undefined, line: 2 },
         ])
+    })
+
+    test('参数类型、声明错误与动态默认值', () => {
+        expect(run('param n: number = 3\nparam m:number = n + 1\nsay ${m}')).toEqual(['say 4'])
+        expect(() => run('param n: number = "3"')).toThrow('应为数字')
+        expect(() => run('param n: number = str(3)')).toThrow('应为数字')
+        expect(() => run('param n: number', { args: { n: '3' } })).toThrow('应为数字')
+        expect(() => run('param n: boolean', { args: { n: 1 } })).toThrow('true 或 false')
+        expect(() => parseProgram('param n: wrong')).toThrow('未知参数类型')
+        expect(() => parseProgram('param n\nparam n')).toThrow('重复声明')
+        expect(() => parseProgram('param n =')).toThrow('参数应写成')
+        expect(() => run('param constructor')).toThrow('缺少参数 constructor')
     })
 
     test('游戏状态是只读变量；全局变量跨调用保留', () => {

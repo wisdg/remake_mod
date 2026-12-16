@@ -1,7 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAtomValue } from 'jotai'
 import { gameStateAtom, stepAtom } from '@remake/hooks'
-import type { Suggestion } from './brigadier'
+import { functionsAtom } from '../state'
+import { SuggestionList } from './SuggestionList'
+import { completionEdit } from './editing'
 import { dispatcher, type Source } from './commands'
 
 interface Props {
@@ -26,8 +28,9 @@ function textWidth(text: string, el: HTMLElement) {
  */
 export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: Props) {
     // 人生开始/结束会改变 life 等命令的可用性
-    useAtomValue(gameStateAtom)
-    useAtomValue(stepAtom)
+    const gameState = useAtomValue(gameStateAtom)
+    const step = useAtomValue(stepAtom)
+    const functions = useAtomValue(functionsAtom)
     const [value, setValue] = useState('')
     const [cursor, setCursor] = useState(0)
     const [scroll, setScroll] = useState(0)
@@ -40,27 +43,25 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
     // 输入框中有选区（如全选）
     const [ranged, setRanged] = useState(false)
     const [recall, setRecall] = useState(-1)
-    const lastPointer = useRef<{ x: number; y: number } | null>(null)
     const pending = useRef<number | null>(null)
-    const listRef = useRef<HTMLUListElement>(null)
-
-    const { segs, parse } = useMemo(() => dispatcher.highlight(value, source), [value, source])
-    const suggestions = useMemo(() => dispatcher.suggestions(value.slice(0, cursor), source), [value, cursor, source])
+    // 命令树读取已保存的脚本。编辑器保存时，即使输入和光标没变也要刷新。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const { segs, parse } = useMemo(() => dispatcher.highlight(value, source), [value, source, functions, step, gameState])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const suggestions = useMemo(() => dispatcher.suggestions(value.slice(0, cursor), source), [value, cursor, source, functions, step, gameState])
     // 只在光标位于词尾且没有选区时补全：否则补全会把文字插进词中间
     const atTokenEnd = cursor === value.length || /\s/.test(value[cursor]!)
     const open = !dismissed && !ranged && atTokenEnd && suggestions.length > 0 && (value !== '' || summoned)
     const sel = Math.min(selected, suggestions.length - 1)
 
+    const problem = useMemo(() => dispatcher.problem(parse), [parse])
     const hint = useMemo(() => {
         if (!value.trim()) return { error: false, lines: ['输入 help 查看命令 · Tab 补全 · Enter 执行'] }
-        if (parse.reader.canRead() && parse.reader.remaining.trim()) {
-            const p = dispatcher.problem(parse)
-            return { error: true, lines: [p?.message ?? '参数错误'] }
-        }
+        if (problem && (parse.reader.canRead() || parse.context.command)) return { error: true, lines: [problem.message] }
         const usages = dispatcher.nextUsages(parse, source).slice(0, 6)
         const ready = parse.context.command ? ['↵ 可执行'] : []
         return { error: false, lines: [...ready, ...usages] }
-    }, [value, parse, source])
+    }, [value, parse, source, problem])
 
     const sync = () => {
         const el = inputRef.current
@@ -78,9 +79,6 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
         }
         setScroll(el.scrollLeft)
     }, [value, inputRef])
-    useLayoutEffect(() => {
-        listRef.current?.children[sel]?.scrollIntoView({ block: 'nearest' })
-    }, [sel, open])
     // 弹窗对齐到被补全的那一段文本
     const [anchor, setAnchor] = useState(0)
     const anchorStart = suggestions[0]?.start ?? 0
@@ -100,11 +98,10 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
         setSelected(0)
         setNavigated(false)
     }
-    const accept = (s: Suggestion) => {
-        let head = value.slice(0, s.start) + s.text
-        const tail = value.slice(cursor)
-        if (s.continues && !tail.startsWith(' ')) head += ' '
-        change(head + tail, head.length)
+    const accept = (index: number) => {
+        const s = suggestions[index]!
+        const edit = completionEdit(value, s.start, s.end, s)
+        change(value.slice(0, edit.from) + edit.insert + value.slice(edit.to), edit.start)
         inputRef.current?.focus()
     }
 
@@ -115,8 +112,7 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
                 e.preventDefault()
                 if (!value.trim()) return
                 // 补全打开时：主动选过某项，或当前输入尚不可执行 → 采纳补全；否则执行
-                const executable = dispatcher.problem(dispatcher.parse(value.trimEnd(), source)) === null
-                if (open && (navigated || !executable)) return accept(suggestions[sel]!)
+                if (open && (navigated || problem)) return accept(sel)
                 onSubmit(value)
                 setRecall(-1)
                 change('')
@@ -124,7 +120,7 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
             }
             case 'Tab':
                 e.preventDefault()
-                if (open) accept(suggestions[sel]!)
+                if (open) accept(sel)
                 else {
                     setDismissed(false)
                     setSummoned(true)
@@ -159,29 +155,16 @@ export function CommandInput({ source, history, onSubmit, onEscape, inputRef }: 
     return (
         <div className="cmd">
             {open ? (
-                <ul className="suggestions font-mono" ref={listRef} style={{ left: `min(${Math.max(0, anchor)}px, max(0px, calc(100% - 36rem)))` }}>
-                    {suggestions.map((s, i) => (
-                        <li
-                            key={i}
-                            className={`${i === sel ? 'selected' : ''} ${s.grade !== undefined ? `grade-${s.grade} graded` : ''}`}
-                            onPointerDown={e => e.preventDefault()}
-                            onClick={() => accept(s)}
-                            onPointerMove={e => {
-                                // 仅在鼠标真正移动时跟随：列表滚动使条目滑到静止的鼠标下时不改变选择
-                                const p = lastPointer.current
-                                if (p && p.x === e.screenX && p.y === e.screenY) return
-                                lastPointer.current = { x: e.screenX, y: e.screenY }
-                                if (i !== sel) {
-                                    setSelected(i)
-                                    setNavigated(true)
-                                }
-                            }}
-                        >
-                            <span className="text">{s.text}</span>
-                            {s.tooltip && <span className="tooltip">{s.tooltip}</span>}
-                        </li>
-                    ))}
-                </ul>
+                <SuggestionList
+                    items={suggestions}
+                    selected={sel}
+                    onSelect={i => {
+                        setSelected(i)
+                        setNavigated(true)
+                    }}
+                    onAccept={accept}
+                    style={{ left: `min(${Math.max(0, anchor)}px, max(0px, calc(100% - 36rem)))` }}
+                />
             ) : (
                 <div className={`hint font-mono ${hint.error ? 'error' : ''}`}>
                     {hint.lines.map((l, i) => (

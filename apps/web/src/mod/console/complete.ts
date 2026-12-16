@@ -7,15 +7,11 @@
 import { dispatcher, globals, hostVars, hostFns, probe } from './commands'
 import { blockGuards, guardPages, openBlocks } from './guards'
 import { Keywords, builtins } from './script'
+import { ParameterTypeNames } from './functions'
+import type { Suggestion } from './brigadier'
 import { rank } from './pinyin'
 
-export interface Completion {
-    text: string
-    tooltip?: string
-    grade?: number
-    /** 采纳后还需继续输入（自动补空格） */
-    continues?: boolean
-}
+export type Completion = Omit<Suggestion, 'start' | 'end'>
 export interface Completions {
     /** 被替换的区间（文本中的绝对偏移） */
     from: number
@@ -39,7 +35,7 @@ const PageNames: Record<string, string> = {
 const KeywordHints: Record<string, string> = {
     let: '局部变量：let 名称 = 表达式',
     global: '全局变量：global 名称 = 表达式',
-    param: '参数：param 名称 [= 默认值]',
+    param: '参数：param 名称[: 类型] [= 默认值]',
     if: 'if 条件 { … } else if … { … } else { … }',
     while: 'while 条件 { … }',
     for: 'for 名称 in 列表或范围 { … }',
@@ -51,7 +47,7 @@ const KeywordHints: Record<string, string> = {
 const StatementKeywords = ['let', 'global', 'param', 'if', 'while', 'for', 'repeat', 'break', 'continue', 'return']
 /** 表达式的起点：这些语句头之后是表达式 */
 const ExprStart = new RegExp(
-    `^(?:(?:if|while|repeat)\\s+|\\}\\s*else\\s+if\\s+|for\\s+${Ident.source}\\s+in\\s+|(?:let|global|param)\\s+${Ident.source}\\s*=(?!=)\\s*|${Ident.source}\\s*(?:\\+=|-=|\\*=|/=|%=|=(?!=))\\s*)`,
+    `^(?:(?:if|while|repeat)\\s+|\\}\\s*else\\s+if\\s+|for\\s+${Ident.source}\\s+in\\s+|(?:let|global|param)\\s+${Ident.source}(?:\\s*:\\s*${Ident.source})?\\s*=(?!=)\\s*|${Ident.source}\\s*(?:\\+=|-=|\\*=|/=|%=|=(?!=))\\s*)`,
     'u',
 )
 
@@ -146,13 +142,21 @@ export function complete(text: string, cursor: number, force = false): Completio
         return items.length ? { from: base, to: cursor, items } : null
     }
 
+    const annotation = body.match(/^param\s+[\p{L}_][\p{L}\p{N}_]*\s*:\s*([a-z]*)$/u)
+    if (annotation) {
+        const q = annotation[1]!
+        const items = ParameterTypeNames.filter(t => t.startsWith(q) && t !== q).map(text => ({ text, tooltip: '参数类型' }))
+        return items.length ? { from: cursor - q.length, to: cursor, items } : null
+    }
     const head = body.match(ExprStart)
     if (head) return expression(text, cursor, body, head[0].length, force)
     const first = body.match(Ident)?.[0] ?? ''
     if (Keywords.includes(first)) return null
 
     // 控制台命令：与输入框共用命令树
-    const items = dispatcher.suggestions(body, src)
+    // 已闭合的插值占一个值。遮住其中的空格和引号，保留后续参数的替换位置。
+    const command = body.replace(/(?<!\\)\$\{(?:[^}"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\}/g, m => '…'.repeat(m.length))
+    const items = dispatcher.suggestions(command, src)
     if (!items.length) return null
     const start = Math.min(...items.map(i => i.start))
     return {

@@ -11,10 +11,10 @@ import { CommandDispatcher, CommandError, LiteralNode, literal as lit, argument 
 import type { CommandNode, CommandContext, ArgumentType } from './brigadier'
 import { integer, greedy, choice, talent, achievement, event, chara, UniqueName } from './arguments'
 import { functionsAtom } from '../state'
-import { Reserved, isValidName, parseArgs, Syntax } from './functions'
+import { Reserved, isValidName, compileFunction, functionArgs, signature, Syntax } from './functions'
 import { guardPages } from './guards'
 import { rank } from './pinyin'
-import { ScriptError, parseProgram, parseExpr, evalExpr, runProgram, eachCommand, builtins, MaxSteps } from './script'
+import { ScriptError, bindArgs, parseExpr, evalExpr, runProgram, eachCommand, builtins, MaxSteps } from './script'
 import type { Value, Host, Env, Program } from './script'
 
 const store = getDefaultStore()
@@ -374,6 +374,8 @@ const Descriptions: Record<string, string> = {
     life: '进行中的人生',
     function: '函数：把一串命令存成脚本，一次执行（参照 Minecraft）',
     say: '输出一段文字（常用于函数里）',
+    var: '列出、设置或删除脚本全局变量',
+    eval: '求脚本表达式的值',
 }
 
 dispatcher.register(
@@ -797,18 +799,17 @@ dispatcher.register(
             ),
             L('syntax').executes(run((_, src) => Syntax.split('\n').forEach(l => src.print(l)))),
             R<string>('函数', functionName())
-                .executes(run((ctx, src) => runFunction(ctx.get('函数'), {}, src)))
-                .then(R<string>('参数', greedy('名称=值 …')).executes(run((ctx, src) => runFunction(ctx.get('函数'), argsOf(ctx.get('参数')), src)))),
+                .executes(callFunction, checkCall)
+                .then(R('参数', functionArgs(name => functionsOf()[name]!)).executes(callFunction, checkCall)),
         ),
     L('var')
         .executes(run((_, src) => listVars(src)))
         .then(
             L('set').then(
-                R<string>('名称', functionName(true)).then(
+                R<string>('名称', variableName()).then(
                     R<string>('表达式', greedy('表达式')).executes(
                         run((ctx, src) => {
                             const name = ctx.get<string>('名称')
-                            if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)) fail(`变量名不合法：${name}`)
                             globals.set(name, evaluate(ctx.get('表达式')))
                             src.print(`${name} = ${format(globals.get(name)!)}`, 'ok')
                         }),
@@ -816,7 +817,7 @@ dispatcher.register(
                 ),
             ),
             L('delete').then(
-                R<string>('名称', functionName(true)).executes(
+                R<string>('名称', variableName()).executes(
                     run((ctx, src) => {
                         const name = ctx.get<string>('名称')
                         if (!globals.delete(name)) fail(`没有全局变量 ${name}`)
@@ -937,12 +938,14 @@ function functionName(allowNew = false): ArgumentType<string> {
             const start = reader.cursor
             const name = reader.readString()
             if (!name) throw reader.error('应为函数名', start)
-            if (!allowNew && !(name in functionsOf())) throw reader.error(`未知函数: ${name}`, start)
+            if (!allowNew && !Object.hasOwn(functionsOf(), name)) throw reader.error(`未知函数: ${name}`, start)
             return name
         },
         suggest(b) {
-            for (const [name, text] of Object.entries(functionsOf()))
-                if (rank(b.remaining, name) >= 0) b.suggest(quote(name), { tooltip: `${text.split(/\r?\n/).length} 行`, continues: false })
+            for (const [name, text] of Object.entries(functionsOf())) {
+                if (rank(b.remaining, name) < 0) continue
+                b.suggest(quote(name), { tooltip: signature(text) || `${text.split(/\r?\n/).length} 行` })
+            }
         },
     }
 }
@@ -951,14 +954,7 @@ function listFunctions(src: Source) {
     const all = Object.entries(functionsOf())
     if (!all.length) return src.print('还没有函数：function edit <名称> 打开编辑器；function syntax 查看语法')
     for (const [name, text] of all) {
-        let params = ''
-        try {
-            params = parseProgram(text)
-                .params.map(p => (p.required ? p.name : `${p.name}?`))
-                .join(' ')
-        } catch {
-            params = '（有语法错误）'
-        }
+        const params = signature(text)
         const doc = docOf(text)
         src.print(line(name, { text: `  ${text.split(/\r?\n/).length} 行${params ? ` · 参数 ${params}` : ''}${doc ? ` · ${doc}` : ''}`, dim: true }))
     }
@@ -966,12 +962,21 @@ function listFunctions(src: Source) {
 function showFunction(name: string, src: Source) {
     functionsOf()[name]!.split(/\r?\n/).forEach((l, i) => src.print(line({ text: `${String(i + 1).padStart(3)}  `, dim: true }, l)))
 }
-function argsOf(input: string) {
+function callArgs(ctx: Ctx): Record<string, Value> {
+    return ctx.has('参数') ? ctx.get('参数') : {}
+}
+function checkCall(ctx: Ctx) {
+    const name = ctx.get<string>('函数')
     try {
-        return parseArgs(input)
+        bindArgs(compileFunction(functionsOf()[name]!), callArgs(ctx))
+        return null
     } catch (e) {
-        return fail((e as Error).message)
+        const line = e instanceof ScriptError && e.line ? ` 第 ${e.line} 行` : ''
+        return new CommandError(`函数 ${name}${line}：${(e as Error).message}`)
     }
+}
+function callFunction(ctx: Ctx) {
+    runFunction(ctx.get('函数'), callArgs(ctx), ctx.source)
 }
 
 /** 一条命令因页面限制不可用时的原因；可用或根本不是命令返回 null */
@@ -999,7 +1004,7 @@ export interface Diagnostic {
 export function checkScript(text: string): Diagnostic[] {
     let program: Program
     try {
-        program = parseProgram(text)
+        program = compileFunction(text)
     } catch (e) {
         return [{ line: e instanceof ScriptError ? (e.line ?? 1) : 1, message: (e as Error).message, level: 'error' }]
     }
@@ -1008,7 +1013,14 @@ export function checkScript(text: string): Diagnostic[] {
     eachCommand(program, (parts, ln, guards) => {
         const first = typeof parts[0] === 'string' ? parts[0].trim().split(/\s/)[0]! : ''
         if (first && !known.has(first)) return void out.push({ line: ln, message: `未知命令 ${first}`, level: 'warn' })
-        // ${…} 换成占位字符后探测；参数是否合法留给运行时
+        // 字面调用可直接检查签名；含插值的调用只能在运行时确定实际参数。
+        if (first === 'function' && parts.length === 1) {
+            const parse = dispatcher.parse((parts[0] as string).trim(), probe({ static: true }))
+            const error = dispatcher.problem(parse)
+            if (error) out.push({ line: ln, message: error.message, level: parse.context.args.has('函数') ? 'error' : 'warn' })
+            return
+        }
+        // ${…} 换成占位字符后探测页面守卫
         const probeText = parts.map(p => (typeof p === 'string' ? p : '0')).join('').trim()
         const pages = guardPages(guards)
         const problem = pageProblem(probeText, { static: true, pages })
@@ -1080,6 +1092,20 @@ export const hostFns: Record<string, (...a: Value[]) => Value> = {
     has_event: e => stateOf().events.has(idOf('事件', events, x => x.event, e)),
     has_achievement: a => stateOf().achievements.has(idOf('成就', achievements, x => x.name, a)),
 }
+function variableName(): ArgumentType<string> {
+    return {
+        parse(reader) {
+            const start = reader.cursor
+            const name = reader.readString()
+            if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)) throw reader.error(`变量名不合法：${name}`, start)
+            return name
+        },
+        suggest(b) {
+            for (const name of globals.keys())
+                if (rank(b.remaining, name) >= 0) b.suggest(name, { tooltip: '全局变量' })
+        },
+    }
+}
 const globalEnv: Env = {
     get(name) {
         if (globals.has(name)) return globals.get(name)!
@@ -1127,7 +1153,7 @@ function runFunction(name: string, args: Record<string, Value>, src: Source) {
     }
     let program: Program
     try {
-        program = parseProgram(functionsOf()[name]!)
+        program = compileFunction(functionsOf()[name]!)
     } catch (e) {
         return abort((e as Error).message, e instanceof ScriptError ? e.line : undefined)
     }

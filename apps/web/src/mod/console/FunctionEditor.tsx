@@ -1,13 +1,14 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useAtom, useSetAtom } from 'jotai'
 import Window, { type Geometry } from '../window/Window'
 import { editorsAtom, functionsAtom } from '../state'
 import { checkScript } from './commands'
 import { complete, type Completions } from './complete'
 import { isValidName } from './functions'
+import { completionEdit, editKey, Indent, type TextEdit } from './editing'
+import { SuggestionList } from './SuggestionList'
 import './FunctionEditor.css'
 
-const Indent = '    '
 let canvas: HTMLCanvasElement | null = null
 const defaults = (name: string) => (): Geometry => {
     // 多个编辑器错开摆放
@@ -32,15 +33,10 @@ export function FunctionEditor({ name }: { name: string }) {
     // 补全：popup 为当前候选；navigated 表示用户用 ↑↓ 选过（此时 Enter 采纳，否则 Enter 照常换行）
     const [popup, setPopup] = useState<(Completions & { sel: number; x: number; y: number; flip: boolean }) | null>(null)
     const [navigated, setNavigated] = useState(false)
-    const listRef = useRef<HTMLUListElement>(null)
-    const lastPointer = useRef<{ x: number; y: number } | null>(null)
-    // 选中项始终滚入可见范围（↑↓ 越过可视区时列表随之滚动）
-    useLayoutEffect(() => {
-        if (popup) listRef.current?.children[popup.sel]?.scrollIntoView({ block: 'nearest' })
-    }, [popup?.sel, popup?.items]) // eslint-disable-line react-hooks/exhaustive-deps
-
     const dirty = text !== (saved ?? '')
-    const diagnostics = useMemo(() => checkScript(text), [text])
+    // 被调用的函数保存后，原有调用的参数也需要重新检查。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const diagnostics = useMemo(() => checkScript(text), [text, functions])
     const marks = useMemo(() => new Map(diagnostics.map(d => [d.line, d.level])), [diagnostics])
     const lines = text.split('\n').length
     const valid = isValidName(name)
@@ -55,24 +51,6 @@ export function FunctionEditor({ name }: { name: string }) {
         if (dirty && !window.confirm(`函数 ${name} 有未保存的修改，仍要关闭？`)) return
         setEditors(names => names.filter(n => n !== name))
     }
-    // 程序改动文本（缩进、自动缩进、采纳补全）也走浏览器原生的“插入文本”，进入撤销栈：
-    // 直接给受控的 textarea 赋值会清空撤销历史，Ctrl+Z 就会错乱。原生编辑会触发 input 事件，由 onChange 同步状态。
-    const cursor = useRef<number | null>(null)
-    useLayoutEffect(() => {
-        if (cursor.current === null) return
-        area.current?.setSelectionRange(cursor.current, cursor.current)
-        cursor.current = null
-    }, [text])
-    const replace = (from: number, to: number, insert: string) => {
-        const el = area.current!
-        el.focus()
-        el.setSelectionRange(from, to)
-        if (document.execCommand('insertText', false, insert)) return
-        // 不支持原生插入时的退路（无撤销）
-        cursor.current = from + insert.length
-        setText(text.slice(0, from) + insert + text.slice(to))
-    }
-
     /** 在 value/cursor 处计算补全并定位弹窗（光标所在位置的下方，放不下则翻到上方） */
     const suggest = (value: string, cursor: number, force = false) => {
         const c = complete(value, cursor, force)
@@ -90,15 +68,51 @@ export function FunctionEditor({ name }: { name: string }) {
         setNavigated(false)
         setPopup({ ...c, sel: 0, x, y, flip: y > el.clientHeight / 2 && y + Math.min(c.items.length * 36, 256) + 8 > el.clientHeight })
     }
+    const applying = useRef(false)
+    // 结构编辑与补全共用一次原生编辑，保留浏览器撤销栈。插入文本的末尾不一定是目标光标。
+    const apply = (edit: TextEdit, follow = false) => {
+        const el = area.current!
+        const { from, to, insert, start, end } = edit
+        const direction = el.selectionDirection
+        setPopup(null)
+        el.focus()
+        if (el.value.slice(from, to) !== insert) {
+            el.setSelectionRange(from, to)
+            applying.current = true
+            try {
+                if (!document.execCommand?.(insert ? 'insertText' : 'delete', false, insert)) {
+                    el.setRangeText(insert, from, to)
+                    setText(el.value)
+                }
+            } finally {
+                applying.current = false
+            }
+        }
+        el.setSelectionRange(start, end, direction)
+        if (follow) suggest(el.value, start)
+    }
+
+    // 软键盘可能只发送 beforeinput。实体键盘的 keydown 被取消后不会再触发它。
+    const lineBreak = useEffectEvent((e: InputEvent) => {
+        if (!e.cancelable || e.isComposing || e.inputType !== 'insertLineBreak') return
+        const el = area.current!
+        e.preventDefault()
+        apply(editKey(el.value, el.selectionStart, el.selectionEnd, 'Enter')!)
+    })
+    useEffect(() => {
+        const el = area.current!
+        el.addEventListener('beforeinput', lineBreak)
+        return () => el.removeEventListener('beforeinput', lineBreak)
+    }, [])
+
     const accept = (i: number) => {
         if (!popup) return
-        const item = popup.items[i]!
-        // 插入后 input 事件会接着给出下一段补全（如命令的下一个参数）
-        replace(popup.from, popup.to, item.text + (item.continues ? ' ' : ''))
+        apply(completionEdit(text, popup.from, popup.to, popup.items[i]!), true)
     }
     const locate = () => {
         const el = area.current!
-        const before = text.slice(0, el.selectionStart)
+        if (popup && (el.selectionStart !== el.selectionEnd || el.selectionStart !== popup.to)) setPopup(null)
+        const before = el.value.slice(0, el.selectionStart)
         setAt({ line: before.split('\n').length, col: before.length - before.lastIndexOf('\n') })
     }
     const jump = (line: number) => {
@@ -113,7 +127,8 @@ export function FunctionEditor({ name }: { name: string }) {
         e.stopPropagation()
         const el = e.currentTarget
         const { selectionStart: a, selectionEnd: b } = el
-        if (popup && !e.nativeEvent.isComposing) {
+        if (e.nativeEvent.isComposing) return
+        if (popup && a === b && a === popup.to && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
             const n = popup.items.length
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault()
@@ -139,21 +154,11 @@ export function FunctionEditor({ name }: { name: string }) {
         } else if ((e.ctrlKey || e.metaKey) && e.key === 's') {
             e.preventDefault()
             save()
-        } else if (e.key === 'Tab') {
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            const edit = editKey(el.value, a, b, e.key, e.shiftKey)
+            if (!edit) return
             e.preventDefault()
-            replace(a, b, Indent)
-        } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault()
-            const lineStart = text.lastIndexOf('\n', a - 1) + 1
-            const current = text.slice(lineStart, a)
-            const indent = current.match(/^\s*/)![0] + (current.trimEnd().endsWith('{') ? Indent : '')
-            setPopup(null)
-            replace(a, b, '\n' + indent)
-        } else if (e.key === '}' && /^\s+$/.test(text.slice(text.lastIndexOf('\n', a - 1) + 1, a))) {
-            // 在只有缩进的行上输入 }：回退一级
-            e.preventDefault()
-            const lineStart = text.lastIndexOf('\n', a - 1) + 1
-            replace(lineStart, b, text.slice(lineStart, a).replace(/ {1,4}$/, '') + '}')
+            apply(edit, e.key === '}')
         }
     }
 
@@ -179,14 +184,17 @@ export function FunctionEditor({ name }: { name: string }) {
                     </pre>
                     <textarea
                         ref={area}
+                        aria-label={`函数 ${name} 的脚本`}
+                        style={{ tabSize: Indent.length }}
                         className="font-mono"
                         autoFocus={matchMedia('(pointer: fine)').matches}
                         spellCheck={false}
                         wrap="off"
                         value={text}
-                        placeholder={'# 示例：选好天赋、随机分配、开局并推进\npick add 魔法棒\ngoto alloc\nalloc random\nalloc start\nparam 年数 = 5\nlife next ${年数}'}
+                        placeholder={'# 示例：人生进行中推进若干年\nparam 年数: number = 5\nif 页面 == "play" {\n  life next ${年数}\n}'}
                         onChange={e => {
                             setText(e.target.value)
+                            if (applying.current) return
                             // 输入、输入法组词、删除时给出补全（与 console 一致）；粘贴、拖入、撤销重做不打扰
                             const type = (e.nativeEvent as InputEvent).inputType ?? ''
                             if (/^(insertFromPaste|insertFromDrop|history)/.test(type) || type === 'insertLineBreak') setPopup(null)
@@ -194,7 +202,7 @@ export function FunctionEditor({ name }: { name: string }) {
                         }}
                         onBlur={() => setPopup(null)}
                         onKeyDown={onKeyDown}
-                        onKeyUp={locate}
+                        onSelect={locate}
                         onClick={() => {
                             setPopup(null)
                             locate()
@@ -205,9 +213,15 @@ export function FunctionEditor({ name }: { name: string }) {
                         }}
                     />
                     {popup && (
-                        <ul
-                            ref={listRef}
-                            className={`suggestions font-mono ${popup.flip ? 'flip' : ''}`}
+                        <SuggestionList
+                            items={popup.items}
+                            selected={popup.sel}
+                            flip={popup.flip}
+                            onSelect={i => {
+                                setPopup({ ...popup, sel: i })
+                                setNavigated(true)
+                            }}
+                            onAccept={accept}
                             style={{
                                 left: `clamp(0px, ${popup.x}px, 100% - 36rem)`,
                                 top: popup.y,
@@ -215,29 +229,7 @@ export function FunctionEditor({ name }: { name: string }) {
                                     ? `min(16rem, ${popup.y}px - 1.5em)`
                                     : `min(16rem, 100% - ${popup.y}px)`,
                             }}
-                        >
-                            {popup.items.map((it, i) => (
-                                <li
-                                    key={it.text}
-                                    className={`${i === popup.sel ? 'selected' : ''} ${it.grade !== undefined ? `grade-${it.grade} graded` : ''}`}
-                                    onPointerDown={e => e.preventDefault()}
-                                    onClick={() => accept(i)}
-                                    onPointerMove={e => {
-                                        // 仅在鼠标真正移动时跟随：列表滚动使条目滑到静止的鼠标下时不改变选择
-                                        const p = lastPointer.current
-                                        if (p && p.x === e.screenX && p.y === e.screenY) return
-                                        lastPointer.current = { x: e.screenX, y: e.screenY }
-                                        if (i !== popup.sel) {
-                                            setPopup({ ...popup, sel: i })
-                                            setNavigated(true)
-                                        }
-                                    }}
-                                >
-                                    <span className="text">{it.text}</span>
-                                    {it.tooltip && <span className="tooltip">{it.tooltip}</span>}
-                                </li>
-                            ))}
-                        </ul>
+                        />
                     )}
                 </div>
                 {diagnostics.length > 0 && (
@@ -255,7 +247,7 @@ export function FunctionEditor({ name }: { name: string }) {
                 <div className="status">
                     {!valid && <span className="error">函数名不合法（只能含字母、数字、_ . - /，且不能是 list/show/edit/delete/syntax）</span>}
                     <span className="font-mono">
-                        行 {at.line}，列 {at.col}
+                        缩进 {Indent.length} 空格 · 行 {at.line}，列 {at.col}
                     </span>
                     <span>{errors ? `${errors} 处错误` : dirty ? '未保存' : saved === undefined ? '空函数' : '已保存'}</span>
                 </div>

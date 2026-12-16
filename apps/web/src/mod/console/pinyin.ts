@@ -50,11 +50,11 @@ function spells(q: string, text: string, start: number): boolean {
 export function rank(query: string, text: string): number {
     const q = query.toLowerCase().replace(/[\s']/g, '')
     if (!q) return 0
-    const t = text.toLowerCase()
+    const t = text.toLowerCase().replace(/[\s']/g, '')
     if (t.startsWith(q)) return 0
     if (t.includes(q)) return 1
-    if (!/^[a-z0-9]+$/.test(q) || !Han.test(text)) return -1
-    for (let s = 0; s < text.length; s++) if (Han.test(text[s]!) && spells(q, text, s)) return s === 0 ? 2 : 3
+    if (!/^[a-z0-9]+$/.test(q) || !Han.test(t)) return -1
+    for (let s = 0; s < t.length; s++) if (Han.test(t[s]!) && spells(q, t, s)) return s === 0 ? 2 : 3
     return -1
 }
 

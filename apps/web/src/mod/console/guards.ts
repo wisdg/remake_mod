@@ -3,7 +3,7 @@
  * `if 页面 == "play" { … }`（或 page == "…"）之内，这样编辑器才知道它面向哪个页面。
  * 这里从 if 条件里读出“此处页面只可能是哪些”。
  */
-import { parseExpr, ScriptError, type Expr } from './script'
+import { BlockHead, parseExpr, ScriptError, type Expr } from './script'
 
 const PageVars = ['页面', 'page']
 
@@ -59,15 +59,15 @@ export function openBlocks(text: string, offset: number): Block[] {
         const t = raw.trim()
         let m: RegExpMatchArray | null
         if (!t || t.startsWith('#')) continue
-        if ((m = t.match(/^\}\s*else\s+if\s+(.+?)\s*\{$/))) {
+        if ((m = t.match(BlockHead.elseIf))) {
             stack.pop()
             stack.push({ kind: 'if', guard: tryParse(m[1]!) })
-        } else if (/^\}\s*else\s*\{$/.test(t)) {
+        } else if (BlockHead.else.test(t)) {
             stack.pop()
             stack.push({ kind: 'else', guard: null })
         } else if (t === '}') stack.pop()
-        else if ((m = t.match(/^if\s+(.+?)\s*\{$/))) stack.push({ kind: 'if', guard: tryParse(m[1]!) })
-        else if (/^(while|for|repeat)\b.*\{$/.test(t)) stack.push({ kind: 'loop', guard: null })
+        else if ((m = t.match(BlockHead.if))) stack.push({ kind: 'if', guard: tryParse(m[1]!) })
+        else if (BlockHead.while.test(t) || BlockHead.for.test(t) || BlockHead.repeat.test(t)) stack.push({ kind: 'loop', guard: null })
     }
     return stack
 }

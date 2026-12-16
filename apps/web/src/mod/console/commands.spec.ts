@@ -79,6 +79,92 @@ describe('函数', () => {
         expect(said()).toContain('3')
     })
 
+    test('按函数签名补全：必填优先，显示默认表达式，只列尚未填写的顶层参数', () => {
+        defineFn('成长', 'param 年数 = rand(1, 5)\nparam 名字\nparam 称呼 = "小 明"\nif true {\n    param 内部\n}')
+        const head = 'function 成长 '
+        const suggestions = dispatcher.suggestions(head, src)
+        expect(suggestions.map(s => [s.text, s.tooltip])).toEqual([
+            ['名字=', '必填'],
+            ['年数=', '可选 · 默认 rand(1, 5)'],
+            ['称呼=', '可选 · 默认 "小 明"'],
+        ])
+        const prefix = head + '名字="小 \\"明\\""   '
+        const input = prefix + 'ns'
+        expect(dispatcher.suggestions(input, src)).toEqual([
+            expect.objectContaining({ text: '年数=', start: prefix.length, end: input.length, continues: false }),
+        ])
+        expect(dispatcher.problem(dispatcher.parse(input, src))).not.toBeNull() // Enter 可采纳半个参数名
+        expect(dispatcher.suggestions(head + '名字="小 ns', src)).toEqual([])
+        expect(dispatcher.problem(dispatcher.parse(head + '名字="小', src))?.message).toContain('引号未闭合')
+        expect(dispatcher.suggestions(head + "名字='小 明' 年数=3 ", src).map(s => s.text)).toEqual(['称呼='])
+        expect(dispatcher.suggestions(prefix + '年数=3 称呼=你好 ', src)).toEqual([])
+    })
+
+    test('布尔默认值提示 true/false，只替换等号后的值，不限制实际传参类型', () => {
+        defineFn('f', 'param 开关 = false\nparam 名字 = "true"\nsay ${开关}')
+        const head = 'function "f" 名字=小明 开关='
+        expect(dispatcher.suggestions(head, src).map(s => s.text)).toEqual(['true', 'false'])
+        expect(dispatcher.suggestions(head + 'f', src)).toEqual([
+            expect.objectContaining({ text: 'false', start: head.length, end: head.length + 1 }),
+        ])
+        expect(dispatcher.suggestions(head + 'true', src)).toEqual([])
+        expect(dispatcher.suggestions('function f 名字=', src)).toEqual([])
+        run(head + '"仍是 字符串"')
+        expect(said()).toContain('仍是 字符串')
+    })
+
+    test('按最新保存的函数补全；无参数、脚本错误、管理子命令不提示参数', () => {
+        defineFn('f', 'param x')
+        expect(dispatcher.suggestions('function f ', src).map(s => s.text)).toEqual(['x='])
+        expect(dispatcher.suggestions('function show f ', src)).toEqual([])
+        defineFn('f', 'param y = 1')
+        expect(dispatcher.suggestions('function f ', src).map(s => s.text)).toEqual(['y='])
+        defineFn('f', 'say hello')
+        expect(dispatcher.suggestions('function f ', src)).toEqual([])
+        defineFn('f', 'param x\nif true {')
+        expect(dispatcher.suggestions('function f ', src)).toEqual([])
+    })
+
+    test('游戏类型共用命令的数据解析、拼音候选与稀有度，传入脚本的是 id', () => {
+        defineFn('gift', 'param 天赋: talent\nparam 成就: achievement\nparam 事件: event\nparam 名人: chara = "unique"\npick add ${天赋}\nsay ${成就} ${事件} ${名人}')
+        const head = 'function   gift  天赋='
+        const items = dispatcher.suggestions(head + 'mfb', src)
+        expect(items[0]).toMatchObject({ text: '魔法棒', start: head.length, grade: expect.any(Number) })
+        expect(items[0]?.tooltip).toContain('#')
+        expect(dispatcher.suggestions('function gift 成就="经 典', src).map(s => s.text)).toContain('"经 典 老 歌"')
+        expect(dispatcher.suggestions('function gift 事件=你出生了，是个男', src).map(s => s.text)).toContain('10001')
+        expect(dispatcher.suggestions('function gift 名人=爱因', src).map(s => s.text)).toContain('爱因斯坦')
+        run(head + '魔法棒 成就="经 典 老 歌" 事件=10001')
+        expect(errors()).toEqual([])
+        expect(said()).toContain('263 10001 unique')
+        expect([...store.get(hooks.pickedAtom)]).toHaveLength(1)
+    })
+
+    test('调用前检查与编辑器诊断：缺参、类型、空值、重复，拒绝有问题的调用且不产生部分效果', () => {
+        defineFn('f', 'say 不应执行\nparam 开关: boolean\nparam 文本: string = "默认"')
+        const problem = (s: string) => dispatcher.problem(dispatcher.parse(s, src))?.message
+        expect(problem('function f ')).toContain('缺少参数 开关')
+        expect(problem('function f 开关=')).toContain('请填写参数')
+        expect(problem('function f 开关=1')).toContain('true 或 false')
+        expect(problem('function f 开关=true 文本=123')).toContain('字符串')
+        expect(problem('function f 开关=true 开关=false')).toContain('重复')
+        expect(problem('function f 开关=false 文本="" ')).toBeUndefined()
+        expect(dispatcher.suggestions('function f 开关=', src).map(s => s.text)).toEqual(['true', 'false'])
+        expect(checkScript('say hi\nfunction f 开关=maybe')).toEqual([{ line: 2, level: 'error', message: problem('function f 开关=maybe') }])
+        expect(checkScript('function f 开关=${chance(0.5)}')).toEqual([])
+        run('function f', 'function f 开关=0')
+        expect(said()).not.toContain('不应执行')
+        expect(errors()).toHaveLength(2)
+    })
+
+    test('函数参数的高亮以完整键值对为单位，保留空白', () => {
+        defineFn('f', 'param x\nparam y')
+        const input = 'function f x="a b"   y=0 '
+        const { segs } = dispatcher.highlight(input, src)
+        expect(segs.map(s => s.text).join('')).toBe(input)
+        expect(segs.filter(s => s.kind.startsWith('arg')).map(s => s.text)).toEqual(['f', 'x="a b"', 'y=0'])
+    })
+
     test('控制流与游戏状态：开局、读取属性、循环推进', () => {
         defineFn(
             'grow',
@@ -156,6 +242,8 @@ describe('函数', () => {
         run('var set 计数 0', 'function count', 'function count', 'eval 计数', 'eval [1, "a"] + [2 * 3]', 'eval 颜值')
         expect(errors().length).toBe(1) // 没有人生时读取颜值失败
         expect(said().filter(t => t === '2' || t === '[1, "a", 6]').length).toBe(2)
+        defineFn('计时', 'say 1')
+        expect(dispatcher.suggestions('var delete j', src).map(s => s.text)).toEqual(['计数'])
         out = []
         run('var', 'var delete 计数', 'var')
         expect(said()).toEqual(['计数 = 2', '已删除 计数', '没有全局变量：脚本里 global 名称 = … 声明，或 var set <名称> <表达式>'])

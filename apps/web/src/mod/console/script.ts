@@ -350,10 +350,44 @@ function reduceNums(name: string, a: Value[], f: (...n: number[]) => number) {
 
 /** 命令模板：字面文字与 ${表达式} 交替 */
 export type Part = string | Expr
+/** 参数的声明、调用提示、检查和执行共用这份信息。宿主可扩展参数类型。 */
+export interface Parameter {
+    name: string
+    line: number
+    type?: string
+    def?: Expr
+    defaultText?: string
+}
+
+export type ParameterTypes = Record<string, (value: Value) => Value>
+export const primitiveTypes: ParameterTypes = {
+    number(v) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error('应为数字')
+        return v
+    },
+    boolean(v) {
+        if (typeof v !== 'boolean') throw new Error('应为 true 或 false')
+        return v
+    },
+    string(v) {
+        if (typeof v !== 'string') throw new Error('应为字符串（数字和布尔值请加引号）')
+        return v
+    },
+}
+
+function parameterValue(p: Parameter, value: Value, types: ParameterTypes) {
+    if (!p.type) return value
+    try {
+        return types[p.type]!(value)
+    } catch (e) {
+        throw new ScriptError(`参数 ${p.name}（${p.type}）：${(e as Error).message}`, p.line)
+    }
+}
+
 export type Stmt = { line: number } & (
     | { t: 'let' | 'global'; name: string; e: Expr }
     | { t: 'assign'; name: string; op: string; e: Expr }
-    | { t: 'param'; name: string; def?: Expr }
+    | ({ t: 'param' } & Parameter)
     | { t: 'if'; branches: { cond: Expr; body: Stmt[] }[]; otherwise?: Stmt[] }
     | { t: 'while'; cond: Expr; body: Stmt[] }
     | { t: 'for'; name: string; iter: Expr; body: Stmt[] }
@@ -364,20 +398,25 @@ export type Stmt = { line: number } & (
 
 export interface Program {
     body: Stmt[]
-    /** 顶层声明的参数（名称、是否必填） */
-    params: { name: string; required: boolean }[]
+    /** 顶层声明的参数。保留默认表达式原文，供调用提示使用，无需求值。 */
+    params: Parameter[]
+    types: ParameterTypes
 }
 
 const Ident = '[\\p{L}_][\\p{L}\\p{N}_]*'
 const re = (s: string) => new RegExp(s, 'u')
 const reLet = re(`^(let|global)\\s+(${Ident})\\s*=(?!=)\\s*(.+)$`)
-const reParam = re(`^param\\s+(${Ident})(?:\\s*=(?!=)\\s*(.+))?$`)
+const reParam = re(`^param\\s+(${Ident})(?:\\s*:\\s*(${Ident}))?(?:\\s*=(?!=)\\s*(.+))?$`)
 const reAssign = re(`^(${Ident})\\s*(\\+=|-=|\\*=|/=|%=|=(?!=))\\s*(.+)$`)
-const reIf = /^if\s+(.+?)\s*\{$/
-const reElseIf = /^\}\s*else\s+if\s+(.+?)\s*\{$/
-const reWhile = /^while\s+(.+?)\s*\{$/
-const reRepeat = /^repeat\s+(.+?)\s*\{$/
-const reFor = re(`^for\\s+(${Ident})\\s+in\\s+(.+?)\\s*\\{$`)
+/** 解析器、编辑器缩进和页面守卫扫描使用完全相同的块头语法。 */
+export const BlockHead = {
+    if: /^if\s+(.+?)\s*\{$/,
+    elseIf: /^\}\s*else\s+if\s+(.+?)\s*\{$/,
+    else: /^\}\s*else\s*\{$/,
+    while: /^while\s+(.+?)\s*\{$/,
+    repeat: /^repeat\s+(.+?)\s*\{$/,
+    for: re(`^for\\s+(${Ident})\\s+in\\s+(.+?)\\s*\\{$`),
+}
 
 const checkName = (name: string) => {
     if (Keywords.includes(name)) throw new ScriptError(`“${name}” 是关键字，不能作变量名`)
@@ -415,8 +454,9 @@ function template(text: string): Part[] {
 }
 
 /** 解析脚本；语法错误抛出带行号的 ScriptError */
-export function parseProgram(text: string): Program {
+export function parseProgram(text: string, types: ParameterTypes = primitiveTypes): Program {
     const lines = text.split(/\r?\n/)
+    const params = new Map<string, Parameter>()
     let i = 0
     let loops = 0
     const at = <T>(no: number, f: () => T): T => {
@@ -439,7 +479,7 @@ export function parseProgram(text: string): Program {
                 if (!nested) throw new ScriptError('多余的 }', no)
                 return { body, closer: t, closerLine: no }
             }
-            body.push(at(no, () => statement(t, no)))
+            body.push(at(no, () => statement(t, no, nested)))
         }
         if (nested) throw new ScriptError('缺少 }：有块没有结束', lines.length)
         return { body }
@@ -453,7 +493,7 @@ export function parseProgram(text: string): Program {
         return r.body
     }
 
-    const statement = (t: string, line: number): Stmt => {
+    const statement = (t: string, line: number, nested: boolean): Stmt => {
         let m: RegExpMatchArray | null
         if (t === 'break' || t === 'continue') {
             if (!loops) throw new ScriptError(`${t} 只能用在 while / for / repeat 里`)
@@ -461,8 +501,21 @@ export function parseProgram(text: string): Program {
         }
         if (t === 'return') return { t, line }
         if ((m = t.match(reLet))) return { t: m[1] as 'let' | 'global', name: checkName(m[2]!), e: parseExpr(m[3]!), line }
-        if ((m = t.match(reParam))) return { t: 'param', name: checkName(m[1]!), def: m[2] ? parseExpr(m[2]) : undefined, line }
-        if ((m = t.match(reIf))) {
+        if ((m = t.match(reParam))) {
+            const name = checkName(m[1]!)
+            const type = m[2]
+            if (type && !Object.hasOwn(types, type)) throw new ScriptError(`未知参数类型 ${type}（可用：${Object.keys(types).join('、')}）`)
+            const def = m[3] ? parseExpr(m[3]) : undefined
+            const param = { name, type, def, defaultText: m[3], line }
+            if (def?.t === 'lit') parameterValue(param, def.v, types)
+            if (!nested) {
+                if (params.has(name)) throw new ScriptError(`重复声明参数 ${name}`)
+                params.set(name, param)
+            }
+            return { t: 'param', ...param }
+        }
+        if (/^param(?:\s|$)/.test(t)) throw new ScriptError('参数应写成 param 名称[: 类型] [= 默认值]')
+        if ((m = t.match(BlockHead.if))) {
             const branches: { cond: Expr; body: Stmt[] }[] = []
             let otherwise: Stmt[] | undefined
             let cond: Expr = parseExpr(m[1]!)
@@ -472,26 +525,25 @@ export function parseProgram(text: string): Program {
                 if (r.closer === '}') break
                 const c = r.closer!
                 let e: RegExpMatchArray | null
-                if (/^\}\s*else\s*\{$/.test(c)) {
+                if (BlockHead.else.test(c)) {
                     otherwise = closed(r.closerLine!)
                     break
                 }
-                if ((e = c.match(reElseIf))) cond = at(r.closerLine!, () => parseExpr(e![1]!))
+                if ((e = c.match(BlockHead.elseIf))) cond = at(r.closerLine!, () => parseExpr(e![1]!))
                 else throw new ScriptError(`块的结尾应为 }、} else {、} else if 条件 {，而不是 ${c}`, r.closerLine)
             }
             return { t: 'if', branches, otherwise, line }
         }
-        if ((m = t.match(reWhile))) return { t: 'while', cond: parseExpr(m[1]!), body: closed(line, true), line }
-        if ((m = t.match(reRepeat))) return { t: 'repeat', n: parseExpr(m[1]!), body: closed(line, true), line }
-        if ((m = t.match(reFor))) return { t: 'for', name: checkName(m[1]!), iter: parseExpr(m[2]!), body: closed(line, true), line }
+        if ((m = t.match(BlockHead.while))) return { t: 'while', cond: parseExpr(m[1]!), body: closed(line, true), line }
+        if ((m = t.match(BlockHead.repeat))) return { t: 'repeat', n: parseExpr(m[1]!), body: closed(line, true), line }
+        if ((m = t.match(BlockHead.for))) return { t: 'for', name: checkName(m[1]!), iter: parseExpr(m[2]!), body: closed(line, true), line }
         if ((m = t.match(reAssign))) return { t: 'assign', name: m[1]!, op: m[2]!, e: parseExpr(m[3]!), line }
         if (/^(if|while|for|repeat|else)\b/.test(t) && t.endsWith('{')) throw new ScriptError(`无法理解的 ${t.split(/\s/)[0]} 语句：${t}`)
         return { t: 'cmd', parts: template(t), line }
     }
 
     const body = block(false).body
-    const params = body.filter((s): s is Stmt & { t: 'param' } => s.t === 'param').map(s => ({ name: s.name, required: !s.def }))
-    return { body, params }
+    return { body, params: [...params.values()], types }
 }
 
 /** 遍历脚本中所有命令行（用于静态检查）；guards 为其外层 if 分支的条件（else 分支不提供条件） */
@@ -525,14 +577,25 @@ export const MaxSteps = 200000
 
 type Flow = 'next' | 'break' | 'continue' | 'return'
 
-export function runProgram(
-    program: Program,
-    { args, host, globals, budget }: { args: Record<string, Value>; host: Host; globals: Map<string, Value>; budget: Budget },
-) {
+/** 先检查整个调用，避免执行到函数中途才发现缺参。动态默认值仍在声明处求值。 */
+export function bindArgs(program: Program, args: Record<string, Value>) {
     const declared = new Set(program.params.map(p => p.name))
     for (const k of Object.keys(args))
         if (!declared.has(k)) throw new ScriptError(declared.size ? `没有参数 ${k}（可用：${[...declared].join('、')}）` : `函数没有声明任何参数（用 param ${k} 声明）`)
 
+    const bound = new Map<string, Value>()
+    for (const p of program.params) {
+        if (Object.hasOwn(args, p.name)) bound.set(p.name, parameterValue(p, args[p.name]!, program.types))
+        else if (!p.def) throw new ScriptError(`缺少参数 ${p.name}（调用时写 ${p.name}=值）`, p.line)
+    }
+    return bound
+}
+
+export function runProgram(
+    program: Program,
+    { args, host, globals, budget }: { args: Record<string, Value>; host: Host; globals: Map<string, Value>; budget: Budget },
+) {
+    const bound = bindArgs(program, args)
     const locals = new Map<string, Value>()
     const env: Env = {
         get(name) {
@@ -575,8 +638,8 @@ export function runProgram(
                     globals.set(s.name, ev(s.e, s.line))
                     break
                 case 'param': {
-                    if (s.name in args) locals.set(s.name, args[s.name]!)
-                    else if (s.def) locals.set(s.name, ev(s.def, s.line))
+                    if (bound.has(s.name)) locals.set(s.name, bound.get(s.name)!)
+                    else if (s.def) locals.set(s.name, parameterValue(s, ev(s.def, s.line), program.types))
                     else throw new ScriptError(`缺少参数 ${s.name}（调用时写 ${s.name}=值）`, s.line)
                     break
                 }

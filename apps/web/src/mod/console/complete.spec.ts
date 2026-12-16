@@ -13,11 +13,16 @@ vi.hoisted(() => {
 })
 import { complete, declared, type Completions } from './complete'
 import { globals } from './commands'
+import { getDefaultStore } from 'jotai'
+import { functionsAtom } from '../state'
 
 const at = (text: string, force = false): Completions | null => complete(text, text.length, force)
 const names = (c: Completions | null) => c?.items.map(i => i.text) ?? []
 
-beforeEach(() => globals.clear())
+beforeEach(() => {
+    globals.clear()
+    getDefaultStore().set(functionsAtom, {})
+})
 
 describe('函数编辑器补全', () => {
     test('行首：关键字与命令名；缩进不影响；空行不弹出，Ctrl+Space 才列出', () => {
@@ -43,6 +48,22 @@ describe('函数编辑器补全', () => {
         // 替换区间指向光标所在的词
         const d = at(play + 'life at')!
         expect([d.from, d.to]).toEqual([play.length + 5, play.length + 7])
+    })
+
+    test('脚本调用函数：插值中的空格不影响后续参数补全和替换区间', () => {
+        getDefaultStore().set(functionsAtom, { grow: 'param 年数\nparam 显示 = true' })
+        const head = 'let n = 1\n    function grow 年数=${n + 1} '
+        const c = at(head + 'xs')!
+        expect(names(c)).toEqual(['显示='])
+        expect([c.from, c.to]).toEqual([head.length, head.length + 2])
+        expect(names(at(head + '显示='))).toEqual(['true', 'false'])
+    })
+
+    test('类型标注、带类型的默认表达式与调用处的数据补全', () => {
+        expect(names(at('param 选择: ta'))).toEqual(['talent'])
+        expect(names(at('param 开关:boolean = ch'))).toContain('chance(')
+        getDefaultStore().set(functionsAtom, { pickOne: 'param 选择: talent' })
+        expect(names(at('  function pickOne 选择=mfb'))).toContain('魔法棒')
     })
 
     test('表达式语境：变量（含脚本里声明的）、游戏状态、函数', () => {

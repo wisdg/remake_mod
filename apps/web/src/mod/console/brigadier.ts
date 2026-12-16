@@ -108,10 +108,12 @@ export interface Suggestion {
 export class SuggestionsBuilder {
     readonly remaining: string
     readonly remainingLower: string
-    readonly list: Suggestion[] = []
     constructor(
         readonly input: string,
         readonly start: number,
+        /** 后续参数可以根据已解析的参数提供候选 */
+        readonly context: CommandContext<unknown>,
+        readonly list: Suggestion[] = [],
     ) {
         this.remaining = input.slice(start)
         this.remainingLower = this.remaining.toLowerCase()
@@ -123,9 +125,7 @@ export class SuggestionsBuilder {
     }
     /** 从 offset 处开始的子构造器，结果写回本构造器 */
     at(offset: number) {
-        const sub = new SuggestionsBuilder(this.input, this.start + offset)
-        ;(sub as { list: Suggestion[] }).list = this.list
-        return sub
+        return new SuggestionsBuilder(this.input, this.start + offset, this.context, this.list)
     }
 }
 
@@ -181,6 +181,7 @@ class ContextBuilder<S> {
 export abstract class CommandNode<S> {
     readonly children: CommandNode<S>[] = []
     command?: Command<S>
+    check?: (ctx: CommandContext<S>) => CommandError | null
     requirement?: (source: S) => boolean
     abstract readonly name: string
     abstract usage(): string
@@ -193,8 +194,10 @@ export abstract class CommandNode<S> {
         this.children.push(...nodes)
         return this
     }
-    executes(command: Command<S>) {
+    /** check 只读，供输入提示、静态检查与实际执行共同使用。 */
+    executes(command: Command<S>, check?: (ctx: CommandContext<S>) => CommandError | null) {
         this.command = command
+        this.check = check
         return this
     }
     requires(requirement: (source: S) => boolean) {
@@ -364,8 +367,8 @@ export class CommandDispatcher<S> {
                 continue
             }
             c.command = child.command
-            if (r.canRead(2)) {
-                r.skip()
+            r.skipWhitespace()
+            if (r.canRead()) {
                 potentials.push(this.parseNodes(child, r, c))
             } else {
                 potentials.push({ input: reader.string, context: c, reader: r, errors: new Map() })
@@ -399,7 +402,8 @@ export class CommandDispatcher<S> {
             return new CommandError('参数错误', at)
         }
         if (!parse.context.command) return new CommandError('命令不完整', parse.reader.cursor)
-        return null
+        const last = parse.context.nodes.at(-1)!
+        return last.node.check?.(parse.context.build(parse.input)) ?? null
     }
 
     execute(input: string, source: S) {
@@ -431,10 +435,13 @@ export class CommandDispatcher<S> {
             if (last.node.variadic) {
                 parent = nodes.at(-2)?.node ?? this.root
                 start = last.start
-            } else start = last.end + 1
+            } else {
+                start = last.end
+                while (start < cursor && isWs(input[start]!)) start++
+            }
         }
         if (start > cursor) return []
-        const builder = new SuggestionsBuilder(input, start)
+        const builder = new SuggestionsBuilder(input, start, parse.context.build(input))
         for (const child of parent.children) if (child.canUse(source)) child.suggest(builder)
         return builder.list
     }

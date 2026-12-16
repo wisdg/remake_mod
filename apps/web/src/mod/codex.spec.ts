@@ -112,9 +112,18 @@ describe('反查', () => {
         expect(text(eventInfo(20408))).toContain('须经时光倒流')
         // 中考没考好：15 岁，需先“想要参军”（最早 15 岁）；时光倒流 -5 后可再回到 15 岁
         expect(reachable(10943)).toBe(true)
-        // 前置引用自身：任何时间线都不可能
-        expect(reachable(11266)).toBe(false)
-        expect(text(eventInfo(11266))).toContain('不可能发生')
+        // #10028 没有入口，依赖其分支的 #20028 也不可能发生
+        expect(reachable(10028)).toBe(false)
+        expect(reachable(20028)).toBe(false)
+        expect(text(eventInfo(10028))).toContain('不可能发生')
+    })
+    test('太空旅行后可依次前往月球、火星，两个定居事件的前置也可满足', () => {
+        expect(events.get(11266)?.include).toBe('EVT?[11265]')
+        expect(events.get(11267)?.include).toBe('EVT?[11266]')
+        for (const id of [11266, 11267, 11333, 11334]) {
+            expect(reachable(id)).toBe(true)
+            expect(earliest(id)).toBeLessThan(Infinity)
+        }
     })
     test('正常时间线下最早年龄是真实下界；判为不可能的事件绝不会发生', () => {
         const profile = { times: 0, talents: new Set<number>(), events: new Set<number>(), achievements: new Set<number>() }

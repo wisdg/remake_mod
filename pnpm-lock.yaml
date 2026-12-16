@@ -115,7 +115,7 @@ importers:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@26.6.11)
       vitest:
-        specifier: ^5.1.1
+        specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.11)(happy-dom@21.0.4)(vite@8.4.1(@types/node@26.6.11))
 
   packages/condition: {}

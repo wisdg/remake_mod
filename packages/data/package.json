@@ -5,8 +5,8 @@
     "main": "src/index.ts",
     "author": "Vick Scarlet <vick@syaro.io>",
     "scripts": {
-        "build": "bunx --bun v-transform transform -t ts -w src -d dist \"**/[!~$]*.xlsx\" --map",
-        "build:compress": "bunx --bun v-transform transform -t ts -w src -d dist \"**/[!~$]*.xlsx\" --map && bun utils/compress.ts",
+        "build": "bun run --bun vt transform -t ts -w src -d dist \"**/[!~$]*.xlsx\" --map",
+        "build:compress": "bun run --bun vt transform -t ts -w src -d dist \"**/[!~$]*.xlsx\" --map && bun utils/compress.ts",
         "lint": "bunx --bun eslint .",
         "test": "bun test"
     },
@@ -23,5 +23,8 @@
             "types": "./etc/*.ts",
             "import": "./etc/*.ts"
         }
+    },
+    "devDependencies": {
+        "v-transform": "3.2.4"
     }
 }

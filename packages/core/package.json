@@ -12,7 +12,7 @@
         "@remake/condition": "workspace:*",
         "@remake/data": "workspace:*",
         "@remake/vitex": "workspace:*",
-        "immer": "^11.2.14"
+        "immer": "^11.2.15"
     },
     "exports": {
         ".": {
